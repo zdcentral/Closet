@@ -101,6 +101,11 @@ const stmts = {
   upsertAvatar: db.prepare(
     "INSERT INTO settings (key, value) VALUES ('avatar_path', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
   ),
+  getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
+  upsertSetting: db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  ),
+  deleteSetting: db.prepare('DELETE FROM settings WHERE key = ?'),
   listItems: db.prepare('SELECT * FROM items ORDER BY created_at DESC, id DESC'),
   getItemById: db.prepare('SELECT * FROM items WHERE id = ?'),
   insertItem: db.prepare(`
@@ -797,6 +802,307 @@ app.delete('/api/outfits/:id', (req, res) => {
 
   stmts.deleteOutfit.run(id);
   res.json({ deleted: true });
+});
+
+// Weather configuration, geocoding, and 30-minute cached Open-Meteo forecast
+const WEATHER_SETTING_KEY = 'weather_location';
+const WEATHER_CACHE_TTL_MS = 30 * 60 * 1000;
+const WEATHER_FETCH_TIMEOUT_MS = 8000;
+const ALLOWED_TEMP_UNITS = new Set(['fahrenheit', 'celsius']);
+
+const US_STATE_ABBR = {
+  Alabama: 'AL', Alaska: 'AK', Arizona: 'AZ', Arkansas: 'AR', California: 'CA',
+  Colorado: 'CO', Connecticut: 'CT', Delaware: 'DE', Florida: 'FL', Georgia: 'GA',
+  Hawaii: 'HI', Idaho: 'ID', Illinois: 'IL', Indiana: 'IN', Iowa: 'IA',
+  Kansas: 'KS', Kentucky: 'KY', Louisiana: 'LA', Maine: 'ME', Maryland: 'MD',
+  Massachusetts: 'MA', Michigan: 'MI', Minnesota: 'MN', Mississippi: 'MS', Missouri: 'MO',
+  Montana: 'MT', Nebraska: 'NE', Nevada: 'NV', 'New Hampshire': 'NH', 'New Jersey': 'NJ',
+  'New Mexico': 'NM', 'New York': 'NY', 'North Carolina': 'NC', 'North Dakota': 'ND', Ohio: 'OH',
+  Oklahoma: 'OK', Oregon: 'OR', Pennsylvania: 'PA', 'Rhode Island': 'RI', 'South Carolina': 'SC',
+  'South Dakota': 'SD', Tennessee: 'TN', Texas: 'TX', Utah: 'UT', Vermont: 'VT',
+  Virginia: 'VA', Washington: 'WA', 'West Virginia': 'WV', Wisconsin: 'WI', Wyoming: 'WY',
+  'District of Columbia': 'DC'
+};
+
+let weatherCache = { key: null, data: null, fetchedAt: 0 };
+
+function clearWeatherCache() {
+  weatherCache = { key: null, data: null, fetchedAt: 0 };
+}
+
+function getWeatherCacheKey(config) {
+  return `${config.latitude},${config.longitude},${config.unit}`;
+}
+
+function getSavedWeatherConfig() {
+  const row = stmts.getSetting.get(WEATHER_SETTING_KEY);
+  if (!row || !row.value) return null;
+  const parsed = safeJsonParse(row.value, null);
+  if (!parsed || typeof parsed !== 'object') return null;
+  const lat = Number(parsed.latitude);
+  const lon = Number(parsed.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  return {
+    query: typeof parsed.query === 'string' ? parsed.query : '',
+    display_name: typeof parsed.display_name === 'string' ? parsed.display_name : '',
+    latitude: lat,
+    longitude: lon,
+    unit: ALLOWED_TEMP_UNITS.has(parsed.unit) ? parsed.unit : 'fahrenheit'
+  };
+}
+
+function formatRegionLabel(admin1, countryCode) {
+  if (!admin1) return countryCode || '';
+  if (countryCode === 'US' && US_STATE_ABBR[admin1]) return US_STATE_ABBR[admin1];
+  return admin1;
+}
+
+function formatOpenMeteoDisplayName(hit) {
+  const name = (hit.name || '').trim();
+  const countryCode = (hit.country_code || '').toUpperCase();
+  const region = formatRegionLabel((hit.admin1 || '').trim(), countryCode);
+  if (name && region && region.toLowerCase() !== name.toLowerCase()) {
+    return `${name}, ${region}`;
+  }
+  if (name && countryCode) return `${name}, ${countryCode}`;
+  return name || region || countryCode;
+}
+
+function formatNominatimDisplayName(hit, fallbackQuery) {
+  const addr = hit.address || {};
+  const city = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.county || '';
+  const countryCode = (addr.country_code || '').toUpperCase();
+  const state = addr.state || addr.region || '';
+  const region = formatRegionLabel(state, countryCode);
+
+  if (city && region && region.toLowerCase() !== city.toLowerCase()) {
+    return `${city}, ${region}`;
+  }
+  if (city && countryCode) return `${city}, ${countryCode}`;
+  if (typeof hit.display_name === 'string' && hit.display_name.trim()) {
+    const parts = hit.display_name.split(',').map(p => p.trim()).filter(Boolean);
+    return parts.slice(0, 2).join(', ');
+  }
+  return fallbackQuery;
+}
+
+async function geocodeLocation(query) {
+  // 1. Try Open-Meteo Geocoding API first
+  try {
+    const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=1&language=en&format=json`;
+    const omRes = await fetch(omUrl, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS)
+    });
+    if (omRes.ok) {
+      const omData = await omRes.json();
+      if (omData && Array.isArray(omData.results) && omData.results.length > 0) {
+        const hit = omData.results[0];
+        const lat = Number(hit.latitude);
+        const lon = Number(hit.longitude);
+        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+          return {
+            display_name: formatOpenMeteoDisplayName(hit),
+            latitude: Number(lat.toFixed(4)),
+            longitude: Number(lon.toFixed(4))
+          };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Open-Meteo geocoding lookup failed, falling back to Nominatim:', err.message);
+  }
+
+  // 2. Fall back to OpenStreetMap Nominatim (handles street addresses, ZIP+city, etc.)
+  const nomUrl = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&q=${encodeURIComponent(query)}`;
+  const nomRes = await fetch(nomUrl, {
+    headers: {
+      Accept: 'application/json',
+      'Accept-Language': 'en',
+      'User-Agent': 'MyCloset/1.0 (self-hosted personal wardrobe app)'
+    },
+    signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS)
+  });
+
+  if (!nomRes.ok) {
+    const err = new Error('Location lookup service is temporarily unavailable');
+    err.status = 502;
+    throw err;
+  }
+
+  const nomData = await nomRes.json();
+  if (!Array.isArray(nomData) || nomData.length === 0) {
+    return null;
+  }
+
+  const hit = nomData[0];
+  const lat = Number(hit.lat);
+  const lon = Number(hit.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+
+  return {
+    display_name: formatNominatimDisplayName(hit, query),
+    latitude: Number(lat.toFixed(4)),
+    longitude: Number(lon.toFixed(4))
+  };
+}
+
+async function fetchForecastForConfig(config) {
+  const url =
+    `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(config.latitude)}` +
+    `&longitude=${encodeURIComponent(config.longitude)}` +
+    `&current=temperature_2m,weather_code` +
+    `&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code` +
+    `&temperature_unit=${encodeURIComponent(config.unit)}` +
+    `&timezone=auto&forecast_days=1`;
+
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS)
+  });
+
+  if (!res.ok) {
+    throw new Error(`Open-Meteo returned HTTP ${res.status}`);
+  }
+
+  const data = await res.json();
+  const currentTemp = Number(data?.current?.temperature_2m);
+  const currentCode = Number(data?.current?.weather_code);
+  const highTemp = Number(data?.daily?.temperature_2m_max?.[0]);
+  const lowTemp = Number(data?.daily?.temperature_2m_min?.[0]);
+  const precipProb = Number(data?.daily?.precipitation_probability_max?.[0] ?? 0);
+  const dailyCode = Number(data?.daily?.weather_code?.[0] ?? currentCode);
+
+  if (
+    !Number.isFinite(currentTemp) ||
+    !Number.isFinite(highTemp) ||
+    !Number.isFinite(lowTemp)
+  ) {
+    throw new Error('Incomplete forecast payload from Open-Meteo');
+  }
+
+  const payload = {
+    configured: true,
+    available: true,
+    stale: false,
+    location: config,
+    current: {
+      temperature: Math.round(currentTemp),
+      weather_code: Number.isFinite(currentCode) ? currentCode : 0
+    },
+    daily: {
+      high: Math.round(highTemp),
+      low: Math.round(lowTemp),
+      precipitation_probability_max: Number.isFinite(precipProb) ? Math.round(precipProb) : 0,
+      weather_code: Number.isFinite(dailyCode) ? dailyCode : 0
+    },
+    updated_at: new Date().toISOString()
+  };
+
+  weatherCache = {
+    key: getWeatherCacheKey(config),
+    data: payload,
+    fetchedAt: Date.now()
+  };
+
+  return payload;
+}
+
+app.get('/api/weather', async (req, res) => {
+  const config = getSavedWeatherConfig();
+  if (!config) {
+    return res.json({ configured: false });
+  }
+
+  const cacheKey = getWeatherCacheKey(config);
+  if (
+    weatherCache.data &&
+    weatherCache.key === cacheKey &&
+    Date.now() - weatherCache.fetchedAt < WEATHER_CACHE_TTL_MS
+  ) {
+    return res.json(weatherCache.data);
+  }
+
+  try {
+    const fresh = await fetchForecastForConfig(config);
+    return res.json(fresh);
+  } catch (err) {
+    console.warn('Weather fetch failed:', err.message);
+    if (weatherCache.data && weatherCache.key === cacheKey) {
+      return res.json({ ...weatherCache.data, stale: true });
+    }
+    return res.json({
+      configured: true,
+      available: false,
+      location: config
+    });
+  }
+});
+
+app.post('/api/weather/location', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const existing = getSavedWeatherConfig();
+    const rawUnit = body.unit !== undefined ? String(body.unit).toLowerCase() : (existing?.unit || 'fahrenheit');
+    if (!ALLOWED_TEMP_UNITS.has(rawUnit)) {
+      return res.status(400).json({ error: 'Unit must be fahrenheit or celsius' });
+    }
+
+    const query = sanitizeString(body.query, 200);
+    if (!query) {
+      return res.status(400).json({ error: 'Please enter an address, city, or ZIP code' });
+    }
+
+    let resolved;
+    if (
+      existing &&
+      existing.query.toLowerCase() === query.toLowerCase() &&
+      Number.isFinite(existing.latitude) &&
+      Number.isFinite(existing.longitude)
+    ) {
+      resolved = {
+        display_name: existing.display_name,
+        latitude: existing.latitude,
+        longitude: existing.longitude
+      };
+    } else {
+      resolved = await geocodeLocation(query);
+      if (!resolved) {
+        return res.status(404).json({ error: 'Location not found. Try a city, ZIP code, or address.' });
+      }
+    }
+
+    const config = {
+      query,
+      display_name: resolved.display_name,
+      latitude: resolved.latitude,
+      longitude: resolved.longitude,
+      unit: rawUnit
+    };
+
+    stmts.upsertSetting.run(WEATHER_SETTING_KEY, JSON.stringify(config));
+    clearWeatherCache();
+
+    try {
+      const fresh = await fetchForecastForConfig(config);
+      return res.json(fresh);
+    } catch (err) {
+      console.warn('Initial weather fetch after saving location failed:', err.message);
+      return res.json({
+        configured: true,
+        available: false,
+        location: config
+      });
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/weather/location', (req, res) => {
+  stmts.deleteSetting.run(WEATHER_SETTING_KEY);
+  clearWeatherCache();
+  res.json({ configured: false });
 });
 
 // Centralized error handler (prevents leaking stack traces and handles Multer/JSON errors cleanly)

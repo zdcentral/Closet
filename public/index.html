@@ -34,13 +34,27 @@
         </button>
       </nav>
 
-      <!-- Subtle Settings Trigger (Avatar lives here) -->
-      <button id="openSettingsBtn" title="Settings" aria-label="Settings" class="w-9 h-9 rounded-full flex items-center justify-center text-taupe/70 hover:text-berry hover:bg-berrySoft/60 transition">
-        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
+      <!-- Right Controls: Minimal Weather Pill + Settings -->
+      <div class="flex items-center gap-2">
+        <button id="weatherPill" type="button" title="Weather settings" class="hidden items-center gap-1.5 bg-linen/80 hover:bg-linen border border-sand text-xs text-taupe px-3 py-1 rounded-full whitespace-nowrap transition">
+          <span id="weatherIcon" aria-hidden="true"></span>
+          <span id="weatherCurrentTemp" class="font-semibold text-espresso"></span>
+          <span class="opacity-45" aria-hidden="true">·</span>
+          <span id="weatherHighLow"></span>
+          <span id="weatherPrecipWrap" class="hidden items-center gap-1">
+            <span class="opacity-45" aria-hidden="true">·</span>
+            <span id="weatherPrecip"></span>
+          </span>
+        </button>
+
+        <!-- Subtle Settings Trigger (Avatar & Weather live here) -->
+        <button id="openSettingsBtn" title="Settings" aria-label="Settings" class="w-9 h-9 rounded-full flex items-center justify-center text-taupe/70 hover:text-berry hover:bg-berrySoft/60 transition shrink-0">
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -326,19 +340,41 @@
     </section>
   </main>
 
-  <!-- Minimal Settings Modal (Change Avatar) -->
+  <!-- Settings Modal (Change Avatar + Weather) -->
   <div id="settingsModal" class="hidden fixed inset-0 bg-espresso/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-    <div class="bg-ivory border border-sand rounded-2xl max-w-sm w-full p-6 shadow-xl space-y-4">
+    <div class="bg-ivory border border-sand rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="font-serif text-xl font-semibold text-espresso">Settings</h3>
         <button type="button" id="closeSettingsModalBtn" class="text-taupe hover:text-berry text-lg">✕</button>
       </div>
-      <div class="bg-cream border border-sand rounded-xl p-4 space-y-3">
-        <div class="text-sm font-semibold text-espresso">Base Avatar</div>
-        <label class="block text-center cursor-pointer bg-ivory hover:bg-berrySoft text-berry border border-berryEdge text-xs font-medium px-4 py-2 rounded-xl transition">
-          🧍 Upload New Avatar
-          <input id="avatarInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="hidden" />
-        </label>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+        <div class="bg-cream border border-sand rounded-xl p-4 space-y-3">
+          <div class="text-sm font-semibold text-espresso">Base Avatar</div>
+          <label class="block text-center cursor-pointer bg-ivory hover:bg-berrySoft text-berry border border-berryEdge text-xs font-medium px-4 py-2 rounded-xl transition">
+            🧍 Upload New Avatar
+            <input id="avatarInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="hidden" />
+          </label>
+        </div>
+
+        <form id="weatherForm" class="bg-cream border border-sand rounded-xl p-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-sm font-semibold text-espresso">Weather</div>
+            <div class="inline-flex bg-linen p-0.5 rounded-lg border border-sand text-[11px] font-medium" role="group" aria-label="Temperature unit">
+              <button type="button" id="weatherUnitFBtn" class="px-2 py-0.5 rounded-md transition">°F</button>
+              <button type="button" id="weatherUnitCBtn" class="px-2 py-0.5 rounded-md transition">°C</button>
+            </div>
+          </div>
+          <input id="weatherLocationInput" type="text" maxlength="200" placeholder="Address, city, or ZIP" class="w-full bg-ivory border border-sand rounded-xl px-3 py-1.5 text-xs text-espresso placeholder:text-taupe/70 focus:outline-none focus:border-berry" />
+          <div class="flex items-center gap-1.5">
+            <button type="submit" id="saveWeatherBtn" class="flex-1 bg-berry hover:bg-berryDark text-ivory text-xs font-medium py-1.5 rounded-xl shadow-sm transition">
+              Save
+            </button>
+            <button type="button" id="clearWeatherBtn" class="hidden text-xs font-medium text-taupe hover:text-berry bg-ivory hover:bg-berrySoft border border-sand hover:border-berryEdge px-2.5 py-1.5 rounded-xl transition">
+              Clear
+            </button>
+          </div>
+          <div id="weatherStatus" class="hidden text-[11px] leading-snug"></div>
+        </form>
       </div>
     </div>
   </div>
