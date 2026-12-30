@@ -1,18 +1,29 @@
 const express = require('express');
 const multer = require('multer');
 const Database = require('better-sqlite3');
+const helmet = require('helmet');
+const compression = require('compression');
+const sharp = require('sharp');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const fsp = fs.promises;
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-const DATA_DIR = path.join(__dirname, 'data');
+app.disable('x-powered-by');
+
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const db = new Database(path.join(DATA_DIR, 'closet.db'));
 db.pragma('journal_mode = WAL');
+db.pragma('synchronous = NORMAL');
+db.pragma('busy_timeout = 5000');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS settings (
@@ -25,6 +36,7 @@ db.exec(`
     name TEXT NOT NULL,
     category TEXT NOT NULL,
     image_path TEXT NOT NULL,
+    thumb_path TEXT DEFAULT NULL,
     seasons TEXT DEFAULT '[]',
     color TEXT DEFAULT '',
     warmth INTEGER DEFAULT 3,
@@ -53,39 +65,77 @@ db.exec(`
     notes TEXT DEFAULT '',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_outfits_created_at ON outfits(created_at DESC);
 `);
 
 // Safe migrations for existing databases
-const existingCols = db.prepare('PRAGMA table_info(items)').all().map(c => c.name);
-if (!existingCols.includes('height')) {
-  db.exec('ALTER TABLE items ADD COLUMN height REAL DEFAULT NULL');
-}
-if (!existingCols.includes('rotation')) {
-  db.exec('ALTER TABLE items ADD COLUMN rotation REAL DEFAULT 0');
-}
-if (!existingCols.includes('warp_points')) {
-  db.exec('ALTER TABLE items ADD COLUMN warp_points TEXT DEFAULT NULL');
-}
-if (!existingCols.includes('crop_top')) {
-  db.exec('ALTER TABLE items ADD COLUMN crop_top REAL DEFAULT 0');
-}
-if (!existingCols.includes('crop_bottom')) {
-  db.exec('ALTER TABLE items ADD COLUMN crop_bottom REAL DEFAULT 0');
-}
-if (!existingCols.includes('avatar_mask')) {
-  db.exec('ALTER TABLE items ADD COLUMN avatar_mask TEXT DEFAULT NULL');
-}
-if (!existingCols.includes('layer_mask')) {
-  db.exec('ALTER TABLE items ADD COLUMN layer_mask TEXT DEFAULT NULL');
-}
-if (!existingCols.includes('split_config')) {
-  db.exec('ALTER TABLE items ADD COLUMN split_config TEXT DEFAULT NULL');
+const existingCols = new Set(db.prepare('PRAGMA table_info(items)').all().map(c => c.name));
+const itemMigrations = [
+  ['thumb_path', 'TEXT DEFAULT NULL'],
+  ['height', 'REAL DEFAULT NULL'],
+  ['rotation', 'REAL DEFAULT 0'],
+  ['warp_points', 'TEXT DEFAULT NULL'],
+  ['crop_top', 'REAL DEFAULT 0'],
+  ['crop_bottom', 'REAL DEFAULT 0'],
+  ['avatar_mask', 'TEXT DEFAULT NULL'],
+  ['layer_mask', 'TEXT DEFAULT NULL'],
+  ['split_config', 'TEXT DEFAULT NULL']
+];
+for (const [col, def] of itemMigrations) {
+  if (!existingCols.has(col)) {
+    db.exec(`ALTER TABLE items ADD COLUMN ${col} ${def}`);
+  }
 }
 
-const outfitCols = db.prepare('PRAGMA table_info(outfits)').all().map(c => c.name);
-if (!outfitCols.includes('tags')) {
+const outfitCols = new Set(db.prepare('PRAGMA table_info(outfits)').all().map(c => c.name));
+if (!outfitCols.has('tags')) {
   db.exec("ALTER TABLE outfits ADD COLUMN tags TEXT DEFAULT '[]'");
 }
+
+// Precompiled prepared statements for fast request handling
+const stmts = {
+  healthCheck: db.prepare('SELECT 1 AS ok'),
+  getAvatar: db.prepare("SELECT value FROM settings WHERE key = 'avatar_path'"),
+  upsertAvatar: db.prepare(
+    "INSERT INTO settings (key, value) VALUES ('avatar_path', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ),
+  listItems: db.prepare('SELECT * FROM items ORDER BY created_at DESC, id DESC'),
+  getItemById: db.prepare('SELECT * FROM items WHERE id = ?'),
+  insertItem: db.prepare(`
+    INSERT INTO items (
+      name, category, image_path, thumb_path, seasons, color, warmth, location,
+      offset_x, offset_y, width, height, rotation, z_index,
+      warp_points, crop_top, crop_bottom, avatar_mask, layer_mask, split_config
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL)
+  `),
+  updateItem: db.prepare(`
+    UPDATE items
+    SET name = ?, category = ?, seasons = ?, color = ?, warmth = ?, location = ?
+    WHERE id = ?
+  `),
+  updateItemTransform: db.prepare(`
+    UPDATE items
+    SET offset_x = ?, offset_y = ?, width = ?, height = ?, rotation = ?, z_index = ?,
+        warp_points = ?, crop_top = ?, crop_bottom = ?, avatar_mask = ?, layer_mask = ?, split_config = ?
+    WHERE id = ?
+  `),
+  deleteItem: db.prepare('DELETE FROM items WHERE id = ?'),
+  listOutfits: db.prepare('SELECT * FROM outfits ORDER BY created_at DESC, id DESC'),
+  getOutfitById: db.prepare('SELECT * FROM outfits WHERE id = ?'),
+  insertOutfit: db.prepare(`
+    INSERT INTO outfits (name, item_ids, seasons, tags, notes)
+    VALUES (?, ?, ?, ?, ?)
+  `),
+  updateOutfit: db.prepare(`
+    UPDATE outfits
+    SET name = ?, item_ids = ?, tags = ?, notes = ?
+    WHERE id = ?
+  `),
+  deleteOutfit: db.prepare('DELETE FROM outfits WHERE id = ?')
+};
 
 const CATEGORY_DEFAULTS = {
   shoes:     { offset_x: 32, offset_y: 80, width: 36, z_index: 10 },
@@ -95,43 +145,397 @@ const CATEGORY_DEFAULTS = {
   accessory: { offset_x: 37, offset_y: 8,  width: 26, z_index: 50 }
 };
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOADS_DIR),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.png';
-    const prefix = req.path.includes('avatar') ? 'avatar' : 'item';
-    cb(null, `${prefix}-${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
+const ALLOWED_CATEGORIES = new Set(Object.keys(CATEGORY_DEFAULTS));
+const ALLOWED_SEASONS = new Set(['Spring', 'Summer', 'Fall', 'Winter']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
+const ALLOWED_IMAGE_FORMATS = new Set(['png', 'jpeg', 'webp', 'gif', 'avif']);
+
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
+const MAX_INPUT_PIXELS = 40_000_000;       // Guard against decompression bombs
+const FULL_IMAGE_MAX_DIM = 1280;
+const THUMB_IMAGE_MAX_DIM = 320;
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_UPLOAD_BYTES,
+    files: 1,
+    fields: 20,
+    fieldSize: 16 * 1024
+  },
+  fileFilter: (req, file, cb) => {
+    if (!file.mimetype || !ALLOWED_IMAGE_MIMES.has(file.mimetype.toLowerCase())) {
+      const err = new Error('Only PNG, JPEG, WebP, GIF, and AVIF images are allowed');
+      err.status = 400;
+      return cb(err);
+    }
+    cb(null, true);
   }
 });
-const upload = multer({ storage, limits: { fileSize: 20 * 1024 * 1024 } });
 
-app.use(express.json({ limit: '5mb' }));
-app.use('/uploads', express.static(UPLOADS_DIR));
-app.use(express.static(path.join(__dirname, 'public')));
+// Security headers (strict CSP without inline script execution; HTTP-friendly for local/LAN Docker)
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", 'https://fonts.googleapis.com'],
+      fontSrc: ["'self'", 'https://fonts.gstatic.com'],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'self'"],
+      frameAncestors: ["'none'"],
+      formAction: ["'self'"],
+      upgradeInsecureRequests: null
+    }
+  },
+  hsts: false,
+  crossOriginEmbedderPolicy: false
+}));
+
+// Gzip/deflate compression for HTML, CSS, JS, and API JSON
+app.use(compression());
+
+app.use(express.json({ limit: '512kb' }));
+
+// Cross-site request (CSRF) guard for state-changing API calls
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return next();
+  }
+
+  const secFetchSite = req.get('sec-fetch-site');
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return res.status(403).json({ error: 'Cross-site requests are not allowed' });
+  }
+
+  const expectedHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
+  const origin = req.get('origin');
+  if (origin) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (!expectedHost || originHost !== expectedHost) {
+        return res.status(403).json({ error: 'Invalid request origin' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'Invalid request origin' });
+    }
+  } else {
+    const referer = req.get('referer');
+    if (referer) {
+      try {
+        const refererHost = new URL(referer).host.toLowerCase();
+        if (!expectedHost || refererHost !== expectedHost) {
+          return res.status(403).json({ error: 'Invalid request referer' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Invalid request referer' });
+      }
+    }
+  }
+
+  next();
+});
+
+// Serve uploads with strict sandboxing + immutable caching (UUID filenames never mutate)
+app.use(
+  '/uploads',
+  (req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    next();
+  },
+  express.static(UPLOADS_DIR, {
+    maxAge: '1y',
+    immutable: true,
+    dotfiles: 'deny',
+    index: false
+  })
+);
+
+// Serve static frontend assets with sensible cache headers
+app.use(
+  express.static(path.join(__dirname, 'public'), {
+    dotfiles: 'deny',
+    etag: true,
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (filePath.endsWith('.css') || filePath.endsWith('.js')) {
+        res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
+      }
+    }
+  })
+);
+
+// Helpers
+function safeJsonParse(raw, fallback) {
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function parsePositiveId(raw) {
+  if (!/^\d+$/.test(String(raw))) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+function isFiniteInRange(val, min, max) {
+  return typeof val === 'number' && Number.isFinite(val) && val >= min && val <= max;
+}
+
+function sanitizeString(val, maxLen, fallback = '') {
+  if (val === undefined || val === null) return fallback;
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+}
+
+function parseSeasons(raw) {
+  let list = raw;
+  if (typeof raw === 'string') {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(list)) return null;
+  const unique = [];
+  for (const entry of list) {
+    if (typeof entry !== 'string' || !ALLOWED_SEASONS.has(entry)) continue;
+    if (!unique.includes(entry)) unique.push(entry);
+  }
+  return unique;
+}
+
+function parseWarmth(raw) {
+  if (raw === undefined || raw === null || raw === '') return 3;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(1, Math.min(5, Math.round(n)));
+}
+
+function parseTags(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw) || raw.length > 25) return null;
+  const seen = new Set();
+  const tags = [];
+  for (const t of raw) {
+    if (typeof t !== 'string') return null;
+    const clean = t.trim().slice(0, 40);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      tags.push(clean);
+    }
+  }
+  return tags;
+}
+
+function parseItemIds(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) return null;
+  const ids = [];
+  for (const entry of raw) {
+    const id = parsePositiveId(entry);
+    if (!id) return null;
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids.length ? ids : null;
+}
+
+function validateWarpPoints(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) return undefined;
+  const clean = [];
+  for (const pt of raw) {
+    if (!pt || typeof pt !== 'object') return undefined;
+    const x = Number(pt.x);
+    const y = Number(pt.y);
+    if (!isFiniteInRange(x, -5, 5) || !isFiniteInRange(y, -5, 5)) return undefined;
+    clean.push({ x: Number(x.toFixed(4)), y: Number(y.toFixed(4)) });
+  }
+  return clean;
+}
+
+function validateMaskStrokes(raw) {
+  if (raw === null || raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 300) return undefined;
+  const clean = [];
+  for (const stroke of raw) {
+    if (!stroke || typeof stroke !== 'object' || !Array.isArray(stroke.pts)) return undefined;
+    if (stroke.pts.length === 0 || stroke.pts.length > 2000) return undefined;
+    const r = Number(stroke.r ?? 3.5);
+    if (!isFiniteInRange(r, 0.5, 30)) return undefined;
+    const pts = [];
+    for (const pt of stroke.pts) {
+      if (!pt || typeof pt !== 'object') return undefined;
+      const x = Number(pt.x);
+      const y = Number(pt.y);
+      if (!isFiniteInRange(x, -50, 150) || !isFiniteInRange(y, -50, 150)) return undefined;
+      pts.push({ x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) });
+    }
+    clean.push({ r: Number(r.toFixed(2)), mirror: Boolean(stroke.mirror), pts });
+  }
+  return clean;
+}
+
+function validateSplitPiece(piece) {
+  if (!piece || typeof piece !== 'object') return null;
+  const offset_x = Number(piece.offset_x);
+  const offset_y = Number(piece.offset_y);
+  const width = Number(piece.width);
+  const height = Number(piece.height);
+  const rotation = Number(piece.rotation ?? 0);
+  if (
+    !isFiniteInRange(offset_x, -200, 300) ||
+    !isFiniteInRange(offset_y, -200, 300) ||
+    !isFiniteInRange(width, 1, 300) ||
+    !isFiniteInRange(height, 1, 300) ||
+    !isFiniteInRange(rotation, -360, 360)
+  ) {
+    return null;
+  }
+  return {
+    offset_x: Number(offset_x.toFixed(2)),
+    offset_y: Number(offset_y.toFixed(2)),
+    width: Number(width.toFixed(2)),
+    height: Number(height.toFixed(2)),
+    rotation: Number(rotation.toFixed(1))
+  };
+}
+
+function validateSplitConfig(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object') return undefined;
+  if (raw.mode !== 'split' && raw.mode !== 'mirror') return undefined;
+  const splitX = Number(raw.splitX ?? 0.5);
+  if (!isFiniteInRange(splitX, 0.1, 0.9)) return undefined;
+  const left = validateSplitPiece(raw.left);
+  const right = validateSplitPiece(raw.right);
+  if (!left || !right) return undefined;
+  return {
+    mode: raw.mode,
+    splitX: Number(splitX.toFixed(3)),
+    left,
+    right
+  };
+}
+
+async function processAndSaveImage(buffer, prefix, { makeThumb = false } = {}) {
+  let metadata;
+  try {
+    metadata = await sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
+  } catch {
+    const err = new Error('Invalid or unsupported image file');
+    err.status = 400;
+    throw err;
+  }
+
+  if (!metadata.format || !ALLOWED_IMAGE_FORMATS.has(metadata.format.toLowerCase())) {
+    const err = new Error('Unsupported image format. Please upload PNG, JPEG, WebP, GIF, or AVIF.');
+    err.status = 400;
+    throw err;
+  }
+
+  const id = crypto.randomUUID();
+  const fullFilename = `${prefix}-${id}.webp`;
+  const fullDest = path.join(UPLOADS_DIR, fullFilename);
+
+  const pipeline = sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).rotate();
+
+  await pipeline
+    .clone()
+    .resize({
+      width: FULL_IMAGE_MAX_DIM,
+      height: FULL_IMAGE_MAX_DIM,
+      fit: 'inside',
+      withoutEnlargement: true
+    })
+    .webp({ quality: 88, alphaQuality: 95 })
+    .toFile(fullDest);
+
+  let thumbPath = null;
+  if (makeThumb) {
+    const thumbFilename = `thumb-${id}.webp`;
+    const thumbDest = path.join(UPLOADS_DIR, thumbFilename);
+    try {
+      await pipeline
+        .clone()
+        .resize({
+          width: THUMB_IMAGE_MAX_DIM,
+          height: THUMB_IMAGE_MAX_DIM,
+          fit: 'inside',
+          withoutEnlargement: true
+        })
+        .webp({ quality: 80, alphaQuality: 90 })
+        .toFile(thumbDest);
+      thumbPath = `/uploads/${thumbFilename}`;
+    } catch (err) {
+      await safeUnlinkUpload(`/uploads/${fullFilename}`);
+      throw err;
+    }
+  }
+
+  return {
+    imagePath: `/uploads/${fullFilename}`,
+    thumbPath
+  };
+}
+
+async function safeUnlinkUpload(urlPath) {
+  if (!urlPath || typeof urlPath !== 'string') return;
+  const base = path.basename(urlPath);
+  if (!base || base === '.' || base === '..') return;
+  const resolved = path.resolve(UPLOADS_DIR, base);
+  const uploadsRoot = path.resolve(UPLOADS_DIR) + path.sep;
+  if (!resolved.startsWith(uploadsRoot)) return;
+  try {
+    await fsp.unlink(resolved);
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      console.error('Failed to unlink upload:', resolved, err.message);
+    }
+  }
+}
 
 const parseItem = (row) => ({
   ...row,
-  seasons: JSON.parse(row.seasons || '[]'),
+  thumb_path: row.thumb_path || row.image_path,
+  seasons: safeJsonParse(row.seasons, []),
   rotation: Number(row.rotation) || 0,
-  warp_points: row.warp_points ? JSON.parse(row.warp_points) : null,
+  warp_points: row.warp_points ? safeJsonParse(row.warp_points, null) : null,
   crop_top: Number(row.crop_top) || 0,
   crop_bottom: Number(row.crop_bottom) || 0,
-  avatar_mask: row.avatar_mask ? JSON.parse(row.avatar_mask) : [],
-  layer_mask: row.layer_mask ? JSON.parse(row.layer_mask) : [],
-  split_config: row.split_config ? JSON.parse(row.split_config) : null
+  avatar_mask: row.avatar_mask ? safeJsonParse(row.avatar_mask, []) : [],
+  layer_mask: row.layer_mask ? safeJsonParse(row.layer_mask, []) : [],
+  split_config: row.split_config ? safeJsonParse(row.split_config, null) : null
 });
 
 const parseOutfit = (row) => ({
   ...row,
-  item_ids: JSON.parse(row.item_ids || '[]'),
-  seasons: JSON.parse(row.seasons || '[]'),
-  tags: JSON.parse(row.tags || '[]')
+  item_ids: safeJsonParse(row.item_ids, []),
+  seasons: safeJsonParse(row.seasons, []),
+  tags: safeJsonParse(row.tags, [])
+});
+
+// Lightweight healthcheck endpoint (avoids scanning & parsing the full database)
+app.get('/healthz', (req, res) => {
+  stmts.healthCheck.get();
+  res.status(204).end();
 });
 
 app.get('/api/state', (req, res) => {
-  const avatarRow = db.prepare("SELECT value FROM settings WHERE key = 'avatar_path'").get();
-  const items = db.prepare('SELECT * FROM items ORDER BY created_at DESC').all().map(parseItem);
-  const outfits = db.prepare('SELECT * FROM outfits ORDER BY created_at DESC').all().map(parseOutfit);
+  const avatarRow = stmts.getAvatar.get();
+  const items = stmts.listItems.all().map(parseItem);
+  const outfits = stmts.listOutfits.all().map(parseOutfit);
   res.json({
     avatar: avatarRow ? avatarRow.value : null,
     items,
@@ -139,154 +543,295 @@ app.get('/api/state', (req, res) => {
   });
 });
 
-app.post('/api/avatar', upload.single('image'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
+app.post('/api/avatar', upload.single('image'), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
 
-  const old = db.prepare("SELECT value FROM settings WHERE key = 'avatar_path'").get();
-  if (old && old.value) {
-    const oldFile = path.join(UPLOADS_DIR, path.basename(old.value));
-    if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile);
+    const old = stmts.getAvatar.get();
+    const { imagePath } = await processAndSaveImage(req.file.buffer, 'avatar', { makeThumb: false });
+
+    try {
+      stmts.upsertAvatar.run(imagePath);
+    } catch (dbErr) {
+      await safeUnlinkUpload(imagePath);
+      throw dbErr;
+    }
+
+    if (old && old.value && old.value !== imagePath) {
+      await safeUnlinkUpload(old.value);
+    }
+
+    res.json({ avatar: imagePath });
+  } catch (err) {
+    next(err);
   }
-
-  const newPath = `/uploads/${req.file.filename}`;
-  db.prepare("INSERT INTO settings (key, value) VALUES ('avatar_path', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(newPath);
-  res.json({ avatar: newPath });
 });
 
-app.post('/api/items', upload.single('image'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
+app.post('/api/items', upload.single('image'), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
 
-  const { name, category, color = '', warmth = 3, location = 'Main Closet', seasons = '[]' } = req.body;
-  if (!name || !category) return res.status(400).json({ error: 'Name and category are required' });
+    const name = sanitizeString(req.body.name, 100);
+    const category = typeof req.body.category === 'string' ? req.body.category.trim() : '';
+    const color = sanitizeString(req.body.color, 60, '');
+    const location = sanitizeString(req.body.location, 80, 'Main Closet') || 'Main Closet';
+    const warmth = parseWarmth(req.body.warmth);
+    const seasons = parseSeasons(req.body.seasons ?? '[]');
 
-  const defaults = CATEGORY_DEFAULTS[category] || CATEGORY_DEFAULTS.top;
-  const imagePath = `/uploads/${req.file.filename}`;
+    if (!name) return res.status(400).json({ error: 'Valid item name is required' });
+    if (!ALLOWED_CATEGORIES.has(category)) {
+      return res.status(400).json({ error: 'Invalid category' });
+    }
+    if (color === null || location === null || warmth === null || seasons === null) {
+      return res.status(400).json({ error: 'Invalid item fields' });
+    }
 
-  const stmt = db.prepare(`
-    INSERT INTO items (name, category, image_path, seasons, color, warmth, location, offset_x, offset_y, width, height, rotation, z_index, warp_points, crop_top, crop_bottom, avatar_mask, layer_mask, split_config)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL)
-  `);
-  const info = stmt.run(
-    name.trim(),
-    category,
-    imagePath,
-    seasons,
-    color.trim(),
-    Number(warmth) || 3,
-    location.trim() || 'Main Closet',
-    defaults.offset_x,
-    defaults.offset_y,
-    defaults.width,
-    defaults.z_index
-  );
+    const defaults = CATEGORY_DEFAULTS[category];
+    const { imagePath, thumbPath } = await processAndSaveImage(req.file.buffer, 'item', { makeThumb: true });
 
-  const created = db.prepare('SELECT * FROM items WHERE id = ?').get(info.lastInsertRowid);
-  res.status(201).json(parseItem(created));
+    let info;
+    try {
+      info = stmts.insertItem.run(
+        name,
+        category,
+        imagePath,
+        thumbPath,
+        JSON.stringify(seasons),
+        color,
+        warmth,
+        location,
+        defaults.offset_x,
+        defaults.offset_y,
+        defaults.width,
+        defaults.z_index
+      );
+    } catch (dbErr) {
+      await safeUnlinkUpload(imagePath);
+      await safeUnlinkUpload(thumbPath);
+      throw dbErr;
+    }
+
+    const created = stmts.getItemById.get(info.lastInsertRowid);
+    res.status(201).json(parseItem(created));
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.put('/api/items/:id', (req, res) => {
-  const { name, category, seasons, color, warmth, location } = req.body;
-  db.prepare(`
-    UPDATE items
-    SET name = ?, category = ?, seasons = ?, color = ?, warmth = ?, location = ?
-    WHERE id = ?
-  `).run(
-    name.trim(),
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid item ID' });
+
+  const name = sanitizeString(req.body.name, 100);
+  const category = typeof req.body.category === 'string' ? req.body.category.trim() : '';
+  const color = sanitizeString(req.body.color, 60, '');
+  const location = sanitizeString(req.body.location, 80, '');
+  const warmth = parseWarmth(req.body.warmth);
+  const seasons = parseSeasons(req.body.seasons ?? []);
+
+  if (!name) return res.status(400).json({ error: 'Valid item name is required' });
+  if (!ALLOWED_CATEGORIES.has(category)) {
+    return res.status(400).json({ error: 'Invalid category' });
+  }
+  if (color === null || location === null || warmth === null || seasons === null) {
+    return res.status(400).json({ error: 'Invalid item fields' });
+  }
+
+  const result = stmts.updateItem.run(
+    name,
     category,
-    JSON.stringify(seasons || []),
-    (color || '').trim(),
-    Number(warmth) || 3,
-    (location || '').trim(),
-    req.params.id
+    JSON.stringify(seasons),
+    color,
+    warmth,
+    location,
+    id
   );
-  const updated = db.prepare('SELECT * FROM items WHERE id = ?').get(req.params.id);
-  if (!updated) return res.status(404).json({ error: 'Item not found' });
+  if (result.changes === 0) return res.status(404).json({ error: 'Item not found' });
+
+  const updated = stmts.getItemById.get(id);
   res.json(parseItem(updated));
 });
 
 app.patch('/api/items/:id/transform', (req, res) => {
-  const {
-    offset_x,
-    offset_y,
-    width,
-    height,
-    rotation = 0,
-    z_index,
-    warp_points,
-    crop_top = 0,
-    crop_bottom = 0,
-    avatar_mask = [],
-    layer_mask = [],
-    split_config = null
-  } = req.body;
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid item ID' });
 
-  db.prepare(`
-    UPDATE items
-    SET offset_x = ?, offset_y = ?, width = ?, height = ?, rotation = ?, z_index = ?, warp_points = ?, crop_top = ?, crop_bottom = ?, avatar_mask = ?, layer_mask = ?, split_config = ?
-    WHERE id = ?
-  `).run(
-    Number(offset_x),
-    Number(offset_y),
-    Number(width),
-    height !== null && height !== undefined ? Number(height) : null,
-    Number(rotation) || 0,
-    Number(z_index),
+  const body = req.body || {};
+  const offset_x = Number(body.offset_x);
+  const offset_y = Number(body.offset_y);
+  const width = Number(body.width);
+  const height = body.height !== null && body.height !== undefined ? Number(body.height) : null;
+  const rotation = Number(body.rotation ?? 0);
+  const z_index = Number(body.z_index);
+  const crop_top = Number(body.crop_top ?? 0);
+  const crop_bottom = Number(body.crop_bottom ?? 0);
+
+  if (
+    !isFiniteInRange(offset_x, -200, 300) ||
+    !isFiniteInRange(offset_y, -200, 300) ||
+    !isFiniteInRange(width, 1, 300) ||
+    (height !== null && !isFiniteInRange(height, 1, 300)) ||
+    !isFiniteInRange(rotation, -360, 360) ||
+    !isFiniteInRange(z_index, 0, 1000) ||
+    !isFiniteInRange(crop_top, 0, 45) ||
+    !isFiniteInRange(crop_bottom, 0, 45)
+  ) {
+    return res.status(400).json({ error: 'Invalid transform parameters' });
+  }
+
+  const warp_points = validateWarpPoints(body.warp_points);
+  const avatar_mask = validateMaskStrokes(body.avatar_mask);
+  const layer_mask = validateMaskStrokes(body.layer_mask);
+  const split_config = validateSplitConfig(body.split_config);
+
+  if (
+    warp_points === undefined ||
+    avatar_mask === undefined ||
+    layer_mask === undefined ||
+    split_config === undefined
+  ) {
+    return res.status(400).json({ error: 'Invalid warp, mask, or split configuration' });
+  }
+
+  const result = stmts.updateItemTransform.run(
+    Number(offset_x.toFixed(2)),
+    Number(offset_y.toFixed(2)),
+    Number(width.toFixed(2)),
+    height !== null ? Number(height.toFixed(2)) : null,
+    Number(rotation.toFixed(1)),
+    Math.round(z_index),
     warp_points ? JSON.stringify(warp_points) : null,
-    Number(crop_top) || 0,
-    Number(crop_bottom) || 0,
-    Array.isArray(avatar_mask) && avatar_mask.length ? JSON.stringify(avatar_mask) : null,
-    Array.isArray(layer_mask) && layer_mask.length ? JSON.stringify(layer_mask) : null,
+    Number(crop_top.toFixed(2)),
+    Number(crop_bottom.toFixed(2)),
+    avatar_mask.length ? JSON.stringify(avatar_mask) : null,
+    layer_mask.length ? JSON.stringify(layer_mask) : null,
     split_config ? JSON.stringify(split_config) : null,
-    req.params.id
+    id
   );
 
-  const updated = db.prepare('SELECT * FROM items WHERE id = ?').get(req.params.id);
-  if (!updated) return res.status(404).json({ error: 'Item not found' });
+  if (result.changes === 0) return res.status(404).json({ error: 'Item not found' });
+
+  const updated = stmts.getItemById.get(id);
   res.json(parseItem(updated));
 });
 
-app.delete('/api/items/:id', (req, res) => {
-  const item = db.prepare('SELECT * FROM items WHERE id = ?').get(req.params.id);
-  if (!item) return res.status(404).json({ error: 'Item not found' });
+app.delete('/api/items/:id', async (req, res, next) => {
+  try {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid item ID' });
 
-  const filePath = path.join(UPLOADS_DIR, path.basename(item.image_path));
-  if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    const item = stmts.getItemById.get(id);
+    if (!item) return res.status(404).json({ error: 'Item not found' });
 
-  db.prepare('DELETE FROM items WHERE id = ?').run(req.params.id);
-  res.json({ deleted: true });
+    stmts.deleteItem.run(id);
+
+    await safeUnlinkUpload(item.image_path);
+    if (item.thumb_path && item.thumb_path !== item.image_path) {
+      await safeUnlinkUpload(item.thumb_path);
+    }
+
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.post('/api/outfits', (req, res) => {
-  const { name, item_ids = [], seasons = [], tags = [], notes = '' } = req.body;
-  if (!name || !item_ids.length) return res.status(400).json({ error: 'Outfit name and at least one item required' });
+  const name = sanitizeString(req.body.name, 100);
+  const item_ids = parseItemIds(req.body.item_ids);
+  const seasons = parseSeasons(req.body.seasons ?? []);
+  const tags = parseTags(req.body.tags);
+  const notes = sanitizeString(req.body.notes, 300, '');
 
-  const info = db.prepare(`
-    INSERT INTO outfits (name, item_ids, seasons, tags, notes)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(name.trim(), JSON.stringify(item_ids), JSON.stringify(seasons), JSON.stringify(tags), notes.trim());
+  if (!name || !item_ids) {
+    return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
+  }
+  if (seasons === null || tags === null || notes === null) {
+    return res.status(400).json({ error: 'Invalid outfit fields' });
+  }
 
-  const created = db.prepare('SELECT * FROM outfits WHERE id = ?').get(info.lastInsertRowid);
+  const info = stmts.insertOutfit.run(
+    name,
+    JSON.stringify(item_ids),
+    JSON.stringify(seasons),
+    JSON.stringify(tags),
+    notes
+  );
+
+  const created = stmts.getOutfitById.get(info.lastInsertRowid);
   res.status(201).json(parseOutfit(created));
 });
 
 app.put('/api/outfits/:id', (req, res) => {
-  const { name, item_ids = [], tags = [], notes = '' } = req.body;
-  if (!name || !item_ids.length) return res.status(400).json({ error: 'Outfit name and at least one item required' });
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid outfit ID' });
 
-  db.prepare(`
-    UPDATE outfits
-    SET name = ?, item_ids = ?, tags = ?, notes = ?
-    WHERE id = ?
-  `).run(name.trim(), JSON.stringify(item_ids), JSON.stringify(tags), notes.trim(), req.params.id);
+  const name = sanitizeString(req.body.name, 100);
+  const item_ids = parseItemIds(req.body.item_ids);
+  const tags = parseTags(req.body.tags);
+  const notes = sanitizeString(req.body.notes, 300, '');
 
-  const updated = db.prepare('SELECT * FROM outfits WHERE id = ?').get(req.params.id);
-  if (!updated) return res.status(404).json({ error: 'Outfit not found' });
+  if (!name || !item_ids) {
+    return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
+  }
+  if (tags === null || notes === null) {
+    return res.status(400).json({ error: 'Invalid outfit fields' });
+  }
+
+  const result = stmts.updateOutfit.run(
+    name,
+    JSON.stringify(item_ids),
+    JSON.stringify(tags),
+    notes,
+    id
+  );
+  if (result.changes === 0) return res.status(404).json({ error: 'Outfit not found' });
+
+  const updated = stmts.getOutfitById.get(id);
   res.json(parseOutfit(updated));
 });
 
 app.delete('/api/outfits/:id', (req, res) => {
-  db.prepare('DELETE FROM outfits WHERE id = ?').run(req.params.id);
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid outfit ID' });
+
+  stmts.deleteOutfit.run(id);
   res.json({ deleted: true });
 });
 
-app.listen(PORT, () => console.log(`My Closet running on port ${PORT}`));
+// Centralized error handler (prevents leaking stack traces and handles Multer/JSON errors cleanly)
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'Image exceeds 15 MB limit' });
+    }
+    return res.status(400).json({ error: err.message });
+  }
+  if (err && err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON request body' });
+  }
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request payload too large' });
+  }
+  const status = err && Number.isInteger(err.status) ? err.status : 500;
+  if (status >= 500) {
+    console.error('Unhandled server error:', err);
+  }
+  res.status(status).json({ error: status >= 500 ? 'Internal server error' : err.message });
+});
+
+const server = app.listen(PORT, () => console.log(`My Closet running on port ${PORT}`));
+
+function shutdown() {
+  server.close(() => {
+    try {
+      db.close();
+    } catch {
+      // ignore close errors during exit
+    }
+    process.exit(0);
+  });
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

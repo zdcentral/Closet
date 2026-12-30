@@ -1,0 +1,2222 @@
+(() => {
+  'use strict';
+
+  const CATEGORIES = [
+    { id: 'outerwear', label: 'Outerwear', icon: '🧥' },
+    { id: 'top',       label: 'Top',       icon: '👕' },
+    { id: 'bottom',    label: 'Bottom',    icon: '👖' },
+    { id: 'shoes',     label: 'Shoes',     icon: '👟' },
+    { id: 'accessory', label: 'Accessory', icon: '🧢' }
+  ];
+
+  const DEFAULT_OUTFIT_TAGS = ['Work', 'Casual', 'Comfy', 'Cute', 'Date Night'];
+
+  const CTRL_SIZE = 6;
+  const RENDER_DIVS = 16;
+  const RENDER_DIVS_DRAG = 8;
+  const STAGE_W = 720;
+  const STAGE_H = 1280;
+  const STAGE_RATIO = STAGE_W / STAGE_H;
+
+  const scratchCanvas = document.createElement('canvas');
+  scratchCanvas.width = STAGE_W;
+  scratchCanvas.height = STAGE_H;
+  const scratchCtx = scratchCanvas.getContext('2d');
+
+  // Offscreen ghost layer for fast incremental mask_under erasing
+  const underGhostCanvas = document.createElement('canvas');
+  underGhostCanvas.width = STAGE_W;
+  underGhostCanvas.height = STAGE_H;
+  const underGhostCtx = underGhostCanvas.getContext('2d');
+
+  let state = { avatar: null, items: [], outfits: [] };
+  const itemsById = new Map();
+  let equipped = { outerwear: null, top: null, bottom: null, shoes: null, accessory: null };
+  let activeTab = 'outfits';     // 'outfits' | 'style' | 'closet'
+  let activeOutfitTagFilter = '';
+  let modalSelectedTags = new Set();
+  let sessionCustomTags = [];
+  let styleFiltersOpen = true;
+  let fitBodyOpen = true;
+  let fitMode = false;
+  let fitSubMode = 'box';        // 'box' | 'warp' | 'erase' | 'mask_under'
+  let activePairSide = 'left';   // 'left' | 'right'
+  let mirrorMode = true;
+  let brushSize = 3.5;
+  let selectedFitItemId = null;
+  let isDraggingWarp = false;
+
+  const imageCache = new Map();
+  const warpedCache = new Map(); // item.id -> { key, canvas }
+
+  // Active overlay DOM references for zero-allocation in-place updates during drags
+  let overlayRefs = null;
+  let cachedOverlayRect = null;
+
+  // rAF render scheduler
+  let rafId = 0;
+  const pendingRender = { avatar: false, clothing: false, overlay: false };
+
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, m => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }[m]));
+  }
+
+  function safeUploadUrl(url) {
+    if (typeof url !== 'string') return '';
+    return url.startsWith('/uploads/') ? escapeHtml(url) : '';
+  }
+
+  function debounce(fn, delayMs) {
+    let timer = 0;
+    return (...args) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fn(...args), delayMs);
+    };
+  }
+
+  async function apiFetch(url, options = {}) {
+    const res = await fetch(url, options);
+    let data = null;
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      data = await res.json().catch(() => null);
+    }
+    if (!res.ok) {
+      const msg = (data && data.error) ? data.error : `Request failed (${res.status})`;
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function rebuildItemIndex() {
+    itemsById.clear();
+    for (let i = 0; i < state.items.length; i++) {
+      itemsById.set(state.items[i].id, state.items[i]);
+    }
+  }
+
+  function getItemById(id) {
+    return id ? itemsById.get(id) || null : null;
+  }
+
+  function getThumbUrl(item) {
+    return safeUploadUrl(item.thumb_path || item.image_path);
+  }
+
+  function evictItemCaches(item) {
+    if (!item) return;
+    warpedCache.delete(item.id);
+    if (item.image_path) imageCache.delete(item.image_path);
+    if (item.thumb_path) imageCache.delete(item.thumb_path);
+  }
+
+  function scheduleStageRender({ avatar = false, clothing = false, overlay = false } = {}) {
+    if (avatar) pendingRender.avatar = true;
+    if (clothing) pendingRender.clothing = true;
+    if (overlay) pendingRender.overlay = true;
+    if (rafId) return;
+    rafId = requestAnimationFrame(flushStageRender);
+  }
+
+  function flushStageRender() {
+    rafId = 0;
+    const doAvatar = pendingRender.avatar;
+    const doClothing = pendingRender.clothing;
+    const doOverlay = pendingRender.overlay;
+    pendingRender.avatar = false;
+    pendingRender.clothing = false;
+    pendingRender.overlay = false;
+
+    if (!doAvatar && !doClothing && !doOverlay) return;
+    const activeItems = getEquippedItemsSorted();
+    if (doAvatar) renderAvatarCanvas(activeItems);
+    if (doClothing) renderClothingCanvas(activeItems);
+    if (doOverlay) renderFitOverlay(activeItems);
+  }
+
+  function renderStage() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    pendingRender.avatar = false;
+    pendingRender.clothing = false;
+    pendingRender.overlay = false;
+
+    const activeItems = getEquippedItemsSorted();
+    renderAvatarCanvas(activeItems);
+    renderClothingCanvas(activeItems);
+    renderFitOverlay(activeItems);
+  }
+
+  function getAllOutfitTags() {
+    const tagMap = new Map();
+    const addTag = (t) => {
+      const clean = String(t || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!tagMap.has(key)) tagMap.set(key, clean);
+    };
+    DEFAULT_OUTFIT_TAGS.forEach(addTag);
+    state.outfits.forEach(o => (o.tags || []).forEach(addTag));
+    sessionCustomTags.forEach(addTag);
+    modalSelectedTags.forEach(addTag);
+    return Array.from(tagMap.values());
+  }
+
+  function rotateStagePoint(px, py, cx, cy, deg) {
+    if (!deg) return [px, py];
+    const rad = (deg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = (px - cx) * STAGE_RATIO;
+    const dy = py - cy;
+    return [
+      cx + (dx * cos - dy * sin) / STAGE_RATIO,
+      cy + (dx * sin + dy * cos)
+    ];
+  }
+
+  function setSelectedFitItem(id) {
+    selectedFitItemId = id;
+    const item = getItemById(id);
+    if (!item) return;
+    if (fitSubMode === 'mask_under' && item.category !== 'outerwear') fitSubMode = 'box';
+    if (fitSubMode === 'warp' && item.split_config) fitSubMode = 'box';
+  }
+
+  function updateTabVisibility(tab) {
+    activeTab = tab;
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      const isCurrent = btn.dataset.tab === tab;
+      btn.className = isCurrent
+        ? 'tab-btn px-4 py-1.5 rounded-full text-sm font-medium bg-berry text-ivory shadow-sm transition'
+        : 'tab-btn px-4 py-1.5 rounded-full text-sm font-medium text-taupe hover:text-espresso transition';
+    });
+
+    const isCloset = tab === 'closet';
+    $('stageWorkspace').classList.toggle('hidden', isCloset);
+    $('tabPanelCloset').classList.toggle('hidden', !isCloset);
+    $('tabPanelOutfits').classList.toggle('hidden', tab !== 'outfits');
+    $('tabPanelStyle').classList.toggle('hidden', tab !== 'style');
+  }
+
+  function setActiveTab(tab) {
+    updateTabVisibility(tab);
+    if (tab === 'closet') {
+      renderClosetGrid();
+    } else {
+      renderStage();
+      if (tab === 'outfits') renderOutfits();
+      if (tab === 'style') renderSlotControls();
+      if (fitMode) renderFitPanel();
+    }
+  }
+
+  function defaultWarpGrid(size = CTRL_SIZE) {
+    const pts = [];
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        pts.push({ x: c / (size - 1), y: r / (size - 1) });
+      }
+    }
+    return pts;
+  }
+
+  function isIdentityWarp(item) {
+    const pts = item.warp_points;
+    if (!pts || !pts.length) return true;
+    if (pts.length !== CTRL_SIZE * CTRL_SIZE) return false;
+    const denom = CTRL_SIZE - 1;
+    for (let r = 0; r < CTRL_SIZE; r++) {
+      const expY = r / denom;
+      for (let c = 0; c < CTRL_SIZE; c++) {
+        const pt = pts[r * CTRL_SIZE + c];
+        if (Math.abs(pt.x - c / denom) > 1e-4 || Math.abs(pt.y - expY) > 1e-4) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function catmullRom(p0, p1, p2, p3, t) {
+    const t2 = t * t;
+    const t3 = t2 * t;
+    return 0.5 * (
+      (2 * p1) +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+    );
+  }
+
+  function sampleGrid(pts, size, r, c) {
+    const rcExtrap = r < 0 ? -1 : (r >= size ? 1 : 0);
+    const ccExtrap = c < 0 ? -1 : (c >= size ? 1 : 0);
+    if (rcExtrap === 0 && ccExtrap === 0) return pts[r * size + c];
+
+    const ri = r < 0 ? 0 : (r >= size ? size - 1 : r);
+    const ci = c < 0 ? 0 : (c >= size ? size - 1 : c);
+    const base = pts[ri * size + ci];
+    let x = base.x;
+    let y = base.y;
+    if (rcExtrap !== 0) {
+      const innerR = rcExtrap < 0 ? 1 : size - 2;
+      const neighbor = pts[innerR * size + ci];
+      x += base.x - neighbor.x;
+      y += base.y - neighbor.y;
+    }
+    if (ccExtrap !== 0) {
+      const innerC = ccExtrap < 0 ? 1 : size - 2;
+      const neighbor = pts[ri * size + innerC];
+      x += base.x - neighbor.x;
+      y += base.y - neighbor.y;
+    }
+    return { x, y };
+  }
+
+  function evalBicubic(pts, size, u, v) {
+    const gu = Math.max(0, Math.min(1, u)) * (size - 1);
+    const gv = Math.max(0, Math.min(1, v)) * (size - 1);
+    const c0 = Math.min(size - 2, Math.floor(gu));
+    const r0 = Math.min(size - 2, Math.floor(gv));
+    const tu = gu - c0;
+    const tv = gv - r0;
+
+    const p00 = sampleGrid(pts, size, r0 - 1, c0 - 1);
+    const p01 = sampleGrid(pts, size, r0 - 1, c0);
+    const p02 = sampleGrid(pts, size, r0 - 1, c0 + 1);
+    const p03 = sampleGrid(pts, size, r0 - 1, c0 + 2);
+    const rx0 = catmullRom(p00.x, p01.x, p02.x, p03.x, tu);
+    const ry0 = catmullRom(p00.y, p01.y, p02.y, p03.y, tu);
+
+    const p10 = sampleGrid(pts, size, r0, c0 - 1);
+    const p11 = sampleGrid(pts, size, r0, c0);
+    const p12 = sampleGrid(pts, size, r0, c0 + 1);
+    const p13 = sampleGrid(pts, size, r0, c0 + 2);
+    const rx1 = catmullRom(p10.x, p11.x, p12.x, p13.x, tu);
+    const ry1 = catmullRom(p10.y, p11.y, p12.y, p13.y, tu);
+
+    const p20 = sampleGrid(pts, size, r0 + 1, c0 - 1);
+    const p21 = sampleGrid(pts, size, r0 + 1, c0);
+    const p22 = sampleGrid(pts, size, r0 + 1, c0 + 1);
+    const p23 = sampleGrid(pts, size, r0 + 1, c0 + 2);
+    const rx2 = catmullRom(p20.x, p21.x, p22.x, p23.x, tu);
+    const ry2 = catmullRom(p20.y, p21.y, p22.y, p23.y, tu);
+
+    const p30 = sampleGrid(pts, size, r0 + 2, c0 - 1);
+    const p31 = sampleGrid(pts, size, r0 + 2, c0);
+    const p32 = sampleGrid(pts, size, r0 + 2, c0 + 1);
+    const p33 = sampleGrid(pts, size, r0 + 2, c0 + 2);
+    const rx3 = catmullRom(p30.x, p31.x, p32.x, p33.x, tu);
+    const ry3 = catmullRom(p30.y, p31.y, p32.y, p33.y, tu);
+
+    return {
+      x: catmullRom(rx0, rx1, rx2, rx3, tv),
+      y: catmullRom(ry0, ry1, ry2, ry3, tv)
+    };
+  }
+
+  function ensureWarpGrid(item) {
+    const expected = CTRL_SIZE * CTRL_SIZE;
+    if (!item.warp_points || !item.warp_points.length) return defaultWarpGrid(CTRL_SIZE);
+    if (item.warp_points.length === expected) return item.warp_points;
+
+    const oldSize = Math.round(Math.sqrt(item.warp_points.length));
+    if (oldSize * oldSize !== item.warp_points.length || oldSize < 2) return defaultWarpGrid(CTRL_SIZE);
+
+    const resampled = [];
+    for (let r = 0; r < CTRL_SIZE; r++) {
+      for (let c = 0; c < CTRL_SIZE; c++) {
+        const pt = evalBicubic(item.warp_points, oldSize, c / (CTRL_SIZE - 1), r / (CTRL_SIZE - 1));
+        resampled.push({ x: Number(pt.x.toFixed(4)), y: Number(pt.y.toFixed(4)) });
+      }
+    }
+    item.warp_points = resampled;
+    return resampled;
+  }
+
+  function getImage(src) {
+    if (imageCache.has(src)) return imageCache.get(src);
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      scheduleStageRender({ avatar: src === state.avatar, clothing: true, overlay: fitMode });
+    };
+    img.src = src;
+    imageCache.set(src, img);
+    return img;
+  }
+
+  function getItemHeight(item, img) {
+    if (item.height !== null && item.height !== undefined) return item.height;
+    if (img && img.complete && img.naturalWidth > 0) {
+      return Number((item.width * STAGE_RATIO * (img.naturalHeight / img.naturalWidth)).toFixed(2));
+    }
+    return item.width * STAGE_RATIO;
+  }
+
+  function createSplitConfig(item, mode) {
+    const img = getImage(item.image_path);
+    const hasImg = img && img.complete && img.naturalWidth > 0;
+
+    if (mode === 'split') {
+      const splitX = 0.5;
+      const halfW = Number(Math.max(10, item.width * 0.46).toFixed(2));
+      const halfH = hasImg
+        ? Number((halfW * STAGE_RATIO * (img.naturalHeight / (img.naturalWidth * splitX))).toFixed(2))
+        : getItemHeight(item, img);
+      return {
+        mode: 'split',
+        splitX,
+        left:  { offset_x: Number((50 - halfW - 1.5).toFixed(2)), offset_y: item.offset_y, width: halfW, height: halfH, rotation: 0 },
+        right: { offset_x: Number((50 + 1.5).toFixed(2)),         offset_y: item.offset_y, width: halfW, height: halfH, rotation: 0 }
+      };
+    }
+
+    const shoeW = Number(Math.min(18, Math.max(10, item.width * 0.5)).toFixed(2));
+    const shoeH = hasImg
+      ? Number((shoeW * STAGE_RATIO * (img.naturalHeight / img.naturalWidth)).toFixed(2))
+      : Number((shoeW * STAGE_RATIO).toFixed(2));
+    return {
+      mode: 'mirror',
+      splitX: 0.5,
+      left:  { offset_x: Number((50 - shoeW - 1.5).toFixed(2)), offset_y: item.offset_y, width: shoeW, height: shoeH, rotation: 0 },
+      right: { offset_x: Number((50 + 1.5).toFixed(2)),         offset_y: item.offset_y, width: shoeW, height: shoeH, rotation: 0 }
+    };
+  }
+
+  function syncMirroredPiece(splitCfg, sourceSide) {
+    if (!mirrorMode) return;
+    const otherSide = sourceSide === 'left' ? 'right' : 'left';
+    const src = splitCfg[sourceSide];
+    splitCfg[otherSide] = {
+      offset_x: Number((100 - src.offset_x - src.width).toFixed(2)),
+      offset_y: src.offset_y,
+      width: src.width,
+      height: src.height,
+      rotation: Number((-(src.rotation || 0)).toFixed(1))
+    };
+  }
+
+  function stampMaskSegment(ctx, ptA, ptB, radiusPct, mirrored, canvasW, canvasH) {
+    const radiusPx = ((radiusPct || 3.5) / 100) * canvasW;
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = '#000';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const paint = (m) => {
+      const ax = ((m ? (100 - ptA.x) : ptA.x) / 100) * canvasW;
+      const ay = (ptA.y / 100) * canvasH;
+      if (!ptB) {
+        ctx.beginPath();
+        ctx.arc(ax, ay, radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const bx = ((m ? (100 - ptB.x) : ptB.x) / 100) * canvasW;
+        const by = (ptB.y / 100) * canvasH;
+        ctx.lineWidth = radiusPx * 2;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+      }
+    };
+
+    paint(false);
+    if (mirrored) paint(true);
+    ctx.restore();
+  }
+
+  function applyMaskStrokes(ctx, strokes, canvasW, canvasH) {
+    if (!strokes || !strokes.length) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillStyle = '#000';
+    ctx.strokeStyle = '#000';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawStroke = (pts, radiusPx, mirrored) => {
+      if (!pts || !pts.length) return;
+      const mapX = (x) => ((mirrored ? (100 - x) : x) / 100) * canvasW;
+      const mapY = (y) => (y / 100) * canvasH;
+
+      if (pts.length === 1) {
+        ctx.beginPath();
+        ctx.arc(mapX(pts[0].x), mapY(pts[0].y), radiusPx, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.lineWidth = radiusPx * 2;
+        ctx.beginPath();
+        ctx.moveTo(mapX(pts[0].x), mapY(pts[0].y));
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(mapX(pts[i].x), mapY(pts[i].y));
+        }
+        ctx.stroke();
+      }
+    };
+
+    for (let i = 0; i < strokes.length; i++) {
+      const stroke = strokes[i];
+      const radiusPx = ((stroke.r || 3.5) / 100) * canvasW;
+      drawStroke(stroke.pts, radiusPx, false);
+      if (stroke.mirror) drawStroke(stroke.pts, radiusPx, true);
+    }
+
+    ctx.restore();
+  }
+
+  async function loadState() {
+    try {
+      state = await apiFetch('/api/state');
+      rebuildItemIndex();
+      updateTabVisibility(activeTab);
+      renderAll();
+    } catch (err) {
+      console.error('Failed to load state:', err);
+    }
+  }
+
+  function getFilteredItems(category) {
+    const season = $('filterSeason').value;
+    const warmth = $('filterWarmth').value;
+
+    const hasAny = Boolean(season || warmth);
+    $('styleFilterActiveDot').classList.toggle('hidden', !hasAny);
+
+    return state.items.filter(item => {
+      if (item.category !== category) return false;
+      if (season && !item.seasons.includes(season)) return false;
+      if (warmth && String(item.warmth) !== warmth) return false;
+      return true;
+    });
+  }
+
+  function cycleSlot(category, dir) {
+    const pool = getFilteredItems(category);
+    if (!pool.length) return;
+    const currentId = equipped[category];
+    const idx = pool.findIndex(i => i.id === currentId);
+    if (idx === -1) {
+      equipped[category] = dir > 0 ? pool[0].id : pool[pool.length - 1].id;
+    } else {
+      const nextIdx = (idx + dir + pool.length) % pool.length;
+      equipped[category] = pool[nextIdx].id;
+    }
+    if (fitMode) setSelectedFitItem(equipped[category]);
+    renderStage();
+    renderSlotControls();
+    if (fitMode) renderFitPanel();
+  }
+
+  function renderAvatarCanvas(activeItems) {
+    const canvas = $('avatarCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (!state.avatar) {
+      canvas.classList.add('hidden');
+      $('avatarGhostImg').classList.add('hidden');
+      $('avatarPlaceholder').classList.remove('hidden');
+      return;
+    }
+
+    canvas.classList.remove('hidden');
+    $('avatarPlaceholder').classList.add('hidden');
+
+    const ghostImg = $('avatarGhostImg');
+    if (ghostImg.getAttribute('src') !== state.avatar) {
+      ghostImg.setAttribute('src', state.avatar);
+    }
+    ghostImg.classList.toggle('hidden', !(fitMode && fitSubMode === 'erase'));
+
+    const img = getImage(state.avatar);
+    if (!img.complete || img.naturalWidth === 0) return;
+
+    const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+    const dw = img.naturalWidth * scale;
+    const dh = img.naturalHeight * scale;
+    const dx = (canvas.width - dw) / 2;
+    const dy = (canvas.height - dh) / 2;
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(img, dx, dy, dw, dh);
+
+    for (let i = 0; i < activeItems.length; i++) {
+      const item = activeItems[i];
+      if (item.avatar_mask && item.avatar_mask.length) {
+        applyMaskStrokes(ctx, item.avatar_mask, canvas.width, canvas.height);
+      }
+    }
+  }
+
+  function renderSlotControls() {
+    const container = $('slotControls');
+    const frag = document.createDocumentFragment();
+
+    CATEGORIES.forEach(cat => {
+      const pool = getFilteredItems(cat.id);
+      const currentItem = getItemById(equipped[cat.id]);
+      const row = document.createElement('div');
+      row.className = `flex items-center justify-between rounded-xl px-3.5 py-2.5 gap-3 border transition ${
+        currentItem ? 'bg-berrySoft/35 border-berryEdge' : 'bg-cream border-sand'
+      }`;
+      const thumbSrc = currentItem ? getThumbUrl(currentItem) : '';
+      row.innerHTML = `
+        <div class="flex items-center gap-3 min-w-0 flex-1">
+          <div class="w-10 h-10 rounded-lg bg-ivory border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
+            ${currentItem && thumbSrc
+              ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
+              : `<span class="text-base opacity-60">${cat.icon}</span>`}
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe">${escapeHtml(cat.label)} <span class="opacity-70">(${pool.length})</span></div>
+            <div class="text-sm font-semibold text-espresso truncate">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button data-cat="${escapeHtml(cat.id)}" data-dir="-1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
+          <button data-cat="${escapeHtml(cat.id)}" data-dir="1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
+          <button data-cat="${escapeHtml(cat.id)}" class="clear-slot-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-xs flex items-center justify-center transition" title="Remove">✕</button>
+        </div>
+      `;
+      frag.appendChild(row);
+    });
+
+    container.replaceChildren(frag);
+
+    container.querySelectorAll('.cycle-btn').forEach(btn => {
+      btn.onclick = () => cycleSlot(btn.dataset.cat, Number(btn.dataset.dir));
+    });
+    container.querySelectorAll('.clear-slot-btn').forEach(btn => {
+      btn.onclick = () => {
+        if (selectedFitItemId === equipped[btn.dataset.cat]) setSelectedFitItem(null);
+        equipped[btn.dataset.cat] = null;
+        renderStage();
+        renderSlotControls();
+        if (fitMode) renderFitPanel();
+      };
+    });
+  }
+
+  function drawTexturedTriangle(ctx, img, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, u2, v2) {
+    const cx = (x0 + x1 + x2) / 3;
+    const cy = (y0 + y1 + y2) / 3;
+
+    const dx0 = x0 - cx, dy0 = y0 - cy;
+    const len0 = Math.hypot(dx0, dy0) || 1;
+    const ex0 = x0 + (dx0 / len0) * 0.55;
+    const ey0 = y0 + (dy0 / len0) * 0.55;
+
+    const dx1 = x1 - cx, dy1 = y1 - cy;
+    const len1 = Math.hypot(dx1, dy1) || 1;
+    const ex1 = x1 + (dx1 / len1) * 0.55;
+    const ey1 = y1 + (dy1 / len1) * 0.55;
+
+    const dx2 = x2 - cx, dy2 = y2 - cy;
+    const len2 = Math.hypot(dx2, dy2) || 1;
+    const ex2 = x2 + (dx2 / len2) * 0.55;
+    const ey2 = y2 + (dy2 / len2) * 0.55;
+
+    const det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
+    if (Math.abs(det) < 1e-6) return;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(ex0, ey0);
+    ctx.lineTo(ex1, ey1);
+    ctx.lineTo(ex2, ey2);
+    ctx.closePath();
+    ctx.clip();
+
+    const a = ((x1 - x0) * (v2 - v0) - (x2 - x0) * (v1 - v0)) / det;
+    const b = ((y1 - y0) * (v2 - v0) - (y2 - y0) * (v1 - v0)) / det;
+    const c = ((u1 - u0) * (x2 - x0) - (u2 - u0) * (x1 - x0)) / det;
+    const d = ((u1 - u0) * (y2 - y0) - (u2 - u0) * (y1 - y0)) / det;
+    const e = x0 - a * u0 - c * v0;
+    const f = y0 - b * u0 - d * v0;
+
+    ctx.transform(a, b, c, d, e, f);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  function drawSplitItem(ctx, item, img, canvasW, canvasH) {
+    const cfg = item.split_config;
+    const cropTop = Math.max(0, Math.min(0.45, (item.crop_top || 0) / 100));
+    const cropBottom = Math.max(0, Math.min(0.45, (item.crop_bottom || 0) / 100));
+    const sy = cropTop * img.naturalHeight;
+    const sh = Math.max(1, (1 - cropTop - cropBottom) * img.naturalHeight);
+    const splitX = Math.max(0.15, Math.min(0.85, cfg.splitX || 0.5));
+
+    const drawPiece = (piece, sx, sw, flipX) => {
+      const x = (piece.offset_x / 100) * canvasW;
+      const y = (piece.offset_y / 100) * canvasH;
+      const w = (piece.width / 100) * canvasW;
+      const h = (piece.height / 100) * canvasH;
+      const cx = x + w / 2;
+      const cy = y + h / 2;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (piece.rotation) ctx.rotate((piece.rotation * Math.PI) / 180);
+      if (flipX) ctx.scale(-1, 1);
+      ctx.drawImage(img, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
+      ctx.restore();
+    };
+
+    if (cfg.mode === 'split') {
+      const leftSw = img.naturalWidth * splitX;
+      const rightSw = img.naturalWidth * (1 - splitX);
+      drawPiece(cfg.left, 0, leftSw, false);
+      drawPiece(cfg.right, leftSw, rightSw, false);
+    } else {
+      drawPiece(cfg.left, 0, img.naturalWidth, false);
+      drawPiece(cfg.right, 0, img.naturalWidth, true);
+    }
+  }
+
+  function buildWarpCacheKey(item, h, divs) {
+    const pts = item.warp_points;
+    let ptsHash = '';
+    for (let i = 0; i < pts.length; i++) {
+      ptsHash += `${pts[i].x},${pts[i].y};`;
+    }
+    return `${item.image_path}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${item.crop_top || 0}|${item.crop_bottom || 0}|${divs}|${ptsHash}`;
+  }
+
+  function drawWarpedItem(ctx, item, img, canvasW, canvasH) {
+    if (item.split_config) {
+      drawSplitItem(ctx, item, img, canvasW, canvasH);
+      return;
+    }
+
+    const h = getItemHeight(item, img);
+    const cropTop = Math.max(0, Math.min(0.45, (item.crop_top || 0) / 100));
+    const cropBottom = Math.max(0, Math.min(0.45, (item.crop_bottom || 0) / 100));
+    const vMin = cropTop;
+    const vMax = Math.max(vMin + 0.05, 1 - cropBottom);
+
+    // Fast path: unwarped items render with a single drawImage instead of 512 triangles
+    if (isIdentityWarp(item)) {
+      const sy = vMin * img.naturalHeight;
+      const sh = Math.max(1, (vMax - vMin) * img.naturalHeight);
+      const dx = (item.offset_x / 100) * canvasW;
+      const dy = ((item.offset_y + vMin * h) / 100) * canvasH;
+      const dw = (item.width / 100) * canvasW;
+      const dh = (((vMax - vMin) * h) / 100) * canvasH;
+
+      if (item.rotation) {
+        const cx = ((item.offset_x + item.width / 2) / 100) * canvasW;
+        const cy = ((item.offset_y + h / 2) / 100) * canvasH;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate((item.rotation * Math.PI) / 180);
+        ctx.translate(-cx, -cy);
+        ctx.drawImage(img, 0, sy, img.naturalWidth, sh, dx, dy, dw, dh);
+        ctx.restore();
+      } else {
+        ctx.drawImage(img, 0, sy, img.naturalWidth, sh, dx, dy, dw, dh);
+      }
+      return;
+    }
+
+    const ctrlPts = ensureWarpGrid(item);
+    const divs = (isDraggingWarp && item.id === selectedFitItemId) ? RENDER_DIVS_DRAG : RENDER_DIVS;
+    const cacheKey = buildWarpCacheKey(item, h, divs);
+    let cached = warpedCache.get(item.id);
+
+    if (cached && cached.key === cacheKey) {
+      ctx.drawImage(cached.canvas, 0, 0);
+      return;
+    }
+
+    if (!cached) {
+      const c = document.createElement('canvas');
+      c.width = canvasW;
+      c.height = canvasH;
+      cached = { key: '', canvas: c };
+      warpedCache.set(item.id, cached);
+    }
+
+    const cctx = cached.canvas.getContext('2d');
+    cctx.clearRect(0, 0, canvasW, canvasH);
+
+    const cols = divs + 1;
+    const verts = new Array(cols * cols);
+
+    for (let r = 0; r <= divs; r++) {
+      const v = vMin + (r / divs) * (vMax - vMin);
+      const texV = v * img.naturalHeight;
+      for (let c = 0; c <= divs; c++) {
+        const u = c / divs;
+        const pt = evalBicubic(ctrlPts, CTRL_SIZE, u, v);
+        verts[r * cols + c] = {
+          x: ((item.offset_x + pt.x * item.width) / 100) * canvasW,
+          y: ((item.offset_y + pt.y * h) / 100) * canvasH,
+          u: u * img.naturalWidth,
+          v: texV
+        };
+      }
+    }
+
+    cctx.save();
+    if (item.rotation) {
+      const cx = ((item.offset_x + item.width / 2) / 100) * canvasW;
+      const cy = ((item.offset_y + h / 2) / 100) * canvasH;
+      cctx.translate(cx, cy);
+      cctx.rotate((item.rotation * Math.PI) / 180);
+      cctx.translate(-cx, -cy);
+    }
+
+    for (let r = 0; r < divs; r++) {
+      for (let c = 0; c < divs; c++) {
+        const tl = verts[r * cols + c];
+        const tr = verts[r * cols + c + 1];
+        const bl = verts[(r + 1) * cols + c];
+        const br = verts[(r + 1) * cols + c + 1];
+
+        drawTexturedTriangle(cctx, img, tl.x, tl.y, tr.x, tr.y, br.x, br.y, tl.u, tl.v, tr.u, tr.v, br.u, br.v);
+        drawTexturedTriangle(cctx, img, tl.x, tl.y, br.x, br.y, bl.x, bl.y, tl.u, tl.v, br.u, br.v, bl.u, bl.v);
+      }
+    }
+    cctx.restore();
+
+    cached.key = cacheKey;
+    ctx.drawImage(cached.canvas, 0, 0);
+  }
+
+  function getEquippedItemsSorted() {
+    const list = [];
+    const ids = Object.values(equipped);
+    for (let i = 0; i < ids.length; i++) {
+      const item = getItemById(ids[i]);
+      if (item) list.push(item);
+    }
+    list.sort((a, b) => a.z_index - b.z_index);
+    return list;
+  }
+
+  function renderClothingCanvas(activeItems) {
+    const canvas = $('clothingCanvas');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const selectedIdx = activeItems.findIndex(i => i.id === selectedFitItemId);
+    const selected = selectedIdx >= 0 ? activeItems[selectedIdx] : null;
+    const showUnderGhost = fitMode && fitSubMode === 'mask_under' && selected && selected.category === 'outerwear';
+
+    if (showUnderGhost) {
+      const below = activeItems.slice(0, selectedIdx);
+      const above = activeItems.slice(selectedIdx + 1);
+
+      underGhostCtx.clearRect(0, 0, STAGE_W, STAGE_H);
+      underGhostCtx.save();
+      underGhostCtx.globalAlpha = 0.22;
+      below.forEach(item => {
+        const img = getImage(item.image_path);
+        if (!img.complete || img.naturalWidth === 0) return;
+        drawWarpedItem(underGhostCtx, item, img, STAGE_W, STAGE_H);
+      });
+      underGhostCtx.restore();
+
+      scratchCtx.clearRect(0, 0, STAGE_W, STAGE_H);
+      below.forEach(item => {
+        if (item.category === 'outerwear' && item.layer_mask && item.layer_mask.length) {
+          applyMaskStrokes(scratchCtx, item.layer_mask, STAGE_W, STAGE_H);
+        }
+        const img = getImage(item.image_path);
+        if (!img.complete || img.naturalWidth === 0) return;
+        drawWarpedItem(scratchCtx, item, img, STAGE_W, STAGE_H);
+      });
+      if (selected.layer_mask && selected.layer_mask.length) {
+        applyMaskStrokes(scratchCtx, selected.layer_mask, STAGE_W, STAGE_H);
+      }
+
+      compositeMaskUnderLayers(ctx, selected, above);
+      return;
+    }
+
+    activeItems.forEach(item => {
+      if (item.category === 'outerwear' && item.layer_mask && item.layer_mask.length) {
+        applyMaskStrokes(ctx, item.layer_mask, canvas.width, canvas.height);
+      }
+      const img = getImage(item.image_path);
+      if (!img.complete || img.naturalWidth === 0) return;
+      drawWarpedItem(ctx, item, img, canvas.width, canvas.height);
+    });
+  }
+
+  function compositeMaskUnderLayers(ctx, selected, above) {
+    ctx.clearRect(0, 0, STAGE_W, STAGE_H);
+    ctx.drawImage(underGhostCanvas, 0, 0);
+    ctx.drawImage(scratchCanvas, 0, 0);
+
+    const selImg = getImage(selected.image_path);
+    if (selImg.complete && selImg.naturalWidth > 0) {
+      drawWarpedItem(ctx, selected, selImg, STAGE_W, STAGE_H);
+    }
+    above.forEach(item => {
+      if (item.category === 'outerwear' && item.layer_mask && item.layer_mask.length) {
+        applyMaskStrokes(ctx, item.layer_mask, STAGE_W, STAGE_H);
+      }
+      const img = getImage(item.image_path);
+      if (!img.complete || img.naturalWidth === 0) return;
+      drawWarpedItem(ctx, item, img, STAGE_W, STAGE_H);
+    });
+  }
+
+  function updateBoxElementStyle(el, target) {
+    el.style.left = `${target.offset_x}%`;
+    el.style.top = `${target.offset_y}%`;
+    el.style.width = `${target.width}%`;
+    el.style.height = `${target.height}%`;
+    el.style.transform = target.rotation ? `rotate(${target.rotation}deg)` : '';
+  }
+
+  function updateWarpOverlayInPlace(item) {
+    if (!overlayRefs || overlayRefs.type !== 'warp') return;
+    const pts = item.warp_points;
+    const cx = item.offset_x + item.width * 0.5;
+    const cy = item.offset_y + item.height * 0.5;
+    const rot = item.rotation || 0;
+
+    const stagePt = (pt) => rotateStagePoint(
+      item.offset_x + pt.x * item.width,
+      item.offset_y + pt.y * item.height,
+      cx, cy, rot
+    );
+
+    const coords = new Array(pts.length);
+    for (let i = 0; i < pts.length; i++) {
+      coords[i] = stagePt(pts[i]);
+      const pin = overlayRefs.pins[i];
+      if (pin) {
+        pin.style.left = `${coords[i][0]}%`;
+        pin.style.top = `${coords[i][1]}%`;
+      }
+    }
+
+    for (let i = 0; i < overlayRefs.edges.length; i++) {
+      const edge = overlayRefs.edges[i];
+      const [x1, y1] = coords[edge.a];
+      const [x2, y2] = coords[edge.b];
+      edge.line.setAttribute('x1', x1);
+      edge.line.setAttribute('y1', y1);
+      edge.line.setAttribute('x2', x2);
+      edge.line.setAttribute('y2', y2);
+    }
+  }
+
+  function renderFitOverlay(activeItems) {
+    const overlay = $('fitOverlay');
+    overlay.innerHTML = '';
+    overlay.style.cursor = 'default';
+    overlay.onpointerdown = null;
+    overlay.onpointermove = null;
+    overlay.onpointerenter = null;
+    overlay.onpointerleave = null;
+    overlayRefs = null;
+    cachedOverlayRect = null;
+
+    if (!fitMode) {
+      overlay.classList.add('hidden');
+      return;
+    }
+    overlay.classList.remove('hidden');
+
+    const selected = activeItems.find(i => i.id === selectedFitItemId);
+    if (!selected) return;
+
+    if (fitSubMode === 'erase' || fitSubMode === 'mask_under') {
+      overlay.style.cursor = 'none';
+
+      if (mirrorMode) {
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('class', 'absolute inset-0 w-full h-full pointer-events-none');
+        svg.setAttribute('viewBox', '0 0 100 100');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        const axis = document.createElementNS(svgNS, 'line');
+        axis.setAttribute('x1', 50); axis.setAttribute('y1', 0);
+        axis.setAttribute('x2', 50); axis.setAttribute('y2', 100);
+        axis.setAttribute('stroke', 'rgba(142, 41, 66, 0.45)');
+        axis.setAttribute('stroke-width', '0.35');
+        axis.setAttribute('stroke-dasharray', '1.2 1.2');
+        svg.appendChild(axis);
+        overlay.appendChild(svg);
+      }
+
+      const cursorRing = document.createElement('div');
+      cursorRing.className = 'eraser-cursor hidden';
+      overlay.appendChild(cursorRing);
+
+      const mirrorRing = document.createElement('div');
+      mirrorRing.className = 'eraser-cursor hidden opacity-60';
+      overlay.appendChild(mirrorRing);
+
+      const getRect = () => {
+        if (!cachedOverlayRect) cachedOverlayRect = overlay.getBoundingClientRect();
+        return cachedOverlayRect;
+      };
+
+      const updateCursor = (e) => {
+        const rect = getRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        const dPx = (brushSize * 2 / 100) * rect.width;
+
+        cursorRing.style.width = `${dPx}px`;
+        cursorRing.style.height = `${dPx}px`;
+        cursorRing.style.left = `${x}px`;
+        cursorRing.style.top = `${y}px`;
+        cursorRing.classList.remove('hidden');
+
+        if (mirrorMode) {
+          mirrorRing.style.width = `${dPx}px`;
+          mirrorRing.style.height = `${dPx}px`;
+          mirrorRing.style.left = `${rect.width - x}px`;
+          mirrorRing.style.top = `${y}px`;
+          mirrorRing.classList.remove('hidden');
+        } else {
+          mirrorRing.classList.add('hidden');
+        }
+      };
+
+      overlay.onpointerenter = () => { cachedOverlayRect = overlay.getBoundingClientRect(); };
+      overlay.onpointermove = updateCursor;
+      overlay.onpointerleave = () => {
+        cursorRing.classList.add('hidden');
+        mirrorRing.classList.add('hidden');
+      };
+      overlay.onpointerdown = (e) => {
+        cachedOverlayRect = overlay.getBoundingClientRect();
+        updateCursor(e);
+        startEraseStroke(e, selected, updateCursor);
+      };
+      return;
+    }
+
+    activeItems.forEach(item => {
+      if (item.id === selectedFitItemId) return;
+      const boxes = item.split_config
+        ? [item.split_config.left, item.split_config.right]
+        : [{ offset_x: item.offset_x, offset_y: item.offset_y, width: item.width, height: getItemHeight(item, getImage(item.image_path)), rotation: item.rotation || 0 }];
+
+      boxes.forEach(b => {
+        const box = document.createElement('div');
+        box.className = 'absolute border border-dashed border-taupe/40 hover:border-berry cursor-pointer';
+        updateBoxElementStyle(box, b);
+        box.onclick = (e) => {
+          e.stopPropagation();
+          setSelectedFitItem(item.id);
+          renderFitPanel();
+          renderStage();
+        };
+        overlay.appendChild(box);
+      });
+    });
+
+    const img = getImage(selected.image_path);
+    const h = getItemHeight(selected, img);
+    if (selected.height === null || selected.height === undefined) {
+      selected.height = h;
+    }
+
+    const HANDLES = [
+      { id: 'nw', left: '0%',   top: '0%',   cursor: 'nwse-resize' },
+      { id: 'n',  left: '50%',  top: '0%',   cursor: 'ns-resize' },
+      { id: 'ne', left: '100%', top: '0%',   cursor: 'nesw-resize' },
+      { id: 'e',  left: '100%', top: '50%',  cursor: 'ew-resize' },
+      { id: 'se', left: '100%', top: '100%', cursor: 'nwse-resize' },
+      { id: 's',  left: '50%',  top: '100%', cursor: 'ns-resize' },
+      { id: 'sw', left: '0%',   top: '100%', cursor: 'nesw-resize' },
+      { id: 'w',  left: '0%',   top: '50%',  cursor: 'ew-resize' }
+    ];
+
+    if (fitSubMode === 'box' || selected.split_config) {
+      if (selected.split_config) {
+        if (mirrorMode) {
+          const svgNS = 'http://www.w3.org/2000/svg';
+          const svg = document.createElementNS(svgNS, 'svg');
+          svg.setAttribute('class', 'absolute inset-0 w-full h-full pointer-events-none');
+          svg.setAttribute('viewBox', '0 0 100 100');
+          svg.setAttribute('preserveAspectRatio', 'none');
+          const axis = document.createElementNS(svgNS, 'line');
+          axis.setAttribute('x1', 50); axis.setAttribute('y1', 0);
+          axis.setAttribute('x2', 50); axis.setAttribute('y2', 100);
+          axis.setAttribute('stroke', 'rgba(142, 41, 66, 0.45)');
+          axis.setAttribute('stroke-width', '0.3');
+          axis.setAttribute('stroke-dasharray', '1.2 1.2');
+          svg.appendChild(axis);
+          overlay.appendChild(svg);
+        }
+
+        const sideBoxes = {};
+        overlayRefs = { type: 'split', boxes: sideBoxes };
+
+        ['left', 'right'].forEach(side => {
+          const piece = selected.split_config[side];
+          const isActive = activePairSide === side;
+          const box = document.createElement('div');
+          box.className = isActive
+            ? 'absolute border-2 border-berry bg-berry/5 cursor-move z-30'
+            : 'absolute border border-dashed border-berry/50 bg-berry/5 cursor-pointer z-20';
+          updateBoxElementStyle(box, piece);
+          sideBoxes[side] = box;
+
+          const badge = document.createElement('div');
+          badge.className = `absolute -top-5 left-0 text-[10px] font-bold px-1.5 py-0.5 rounded pointer-events-none ${
+            isActive ? 'bg-berry text-ivory' : 'bg-ivory text-berry border border-berryEdge'
+          }`;
+          badge.textContent = side === 'left' ? 'L' : 'R';
+          box.appendChild(badge);
+
+          const syncDom = () => {
+            syncMirroredPiece(selected.split_config, side);
+            if (sideBoxes.left) updateBoxElementStyle(sideBoxes.left, selected.split_config.left);
+            if (sideBoxes.right) updateBoxElementStyle(sideBoxes.right, selected.split_config.right);
+          };
+
+          box.addEventListener('pointerdown', (e) => {
+            if (e.target.dataset.handle) return;
+            const switched = activePairSide !== side;
+            activePairSide = side;
+            if (switched) renderFitPanel();
+            startBoxMove(e, piece, syncDom, switched);
+          });
+
+          if (isActive) {
+            HANDLES.forEach(hd => {
+              const el = document.createElement('div');
+              el.className = 'resize-handle';
+              el.dataset.handle = hd.id;
+              el.style.left = hd.left;
+              el.style.top = hd.top;
+              el.style.cursor = hd.cursor;
+              el.addEventListener('pointerdown', (e) => startBoxResize(e, piece, hd.id, syncDom));
+              box.appendChild(el);
+            });
+          }
+
+          overlay.appendChild(box);
+        });
+        return;
+      }
+
+      const box = document.createElement('div');
+      box.className = 'absolute border-2 border-berry bg-berry/5 cursor-move';
+      updateBoxElementStyle(box, selected);
+      overlayRefs = { type: 'box', box };
+
+      const syncBoxDom = () => updateBoxElementStyle(box, selected);
+
+      box.addEventListener('pointerdown', (e) => {
+        if (e.target.dataset.handle) return;
+        startBoxMove(e, selected, syncBoxDom, false);
+      });
+
+      HANDLES.forEach(hd => {
+        const el = document.createElement('div');
+        el.className = 'resize-handle';
+        el.dataset.handle = hd.id;
+        el.style.left = hd.left;
+        el.style.top = hd.top;
+        el.style.cursor = hd.cursor;
+        el.addEventListener('pointerdown', (e) => startBoxResize(e, selected, hd.id, syncBoxDom));
+        box.appendChild(el);
+      });
+
+      overlay.appendChild(box);
+    } else {
+      const pts = ensureWarpGrid(selected);
+      selected.warp_points = pts;
+
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('class', 'absolute inset-0 w-full h-full pointer-events-none');
+      svg.setAttribute('viewBox', '0 0 100 100');
+      svg.setAttribute('preserveAspectRatio', 'none');
+
+      const cx = selected.offset_x + selected.width * 0.5;
+      const cy = selected.offset_y + selected.height * 0.5;
+      const rot = selected.rotation || 0;
+
+      const stagePt = (pt) => rotateStagePoint(
+        selected.offset_x + pt.x * selected.width,
+        selected.offset_y + pt.y * selected.height,
+        cx, cy, rot
+      );
+
+      if (mirrorMode) {
+        const [ax1, ay1] = rotateStagePoint(cx, selected.offset_y, cx, cy, rot);
+        const [ax2, ay2] = rotateStagePoint(cx, selected.offset_y + selected.height, cx, cy, rot);
+        const axis = document.createElementNS(svgNS, 'line');
+        axis.setAttribute('x1', ax1); axis.setAttribute('y1', ay1);
+        axis.setAttribute('x2', ax2); axis.setAttribute('y2', ay2);
+        axis.setAttribute('stroke', 'rgba(142, 41, 66, 0.55)');
+        axis.setAttribute('stroke-width', '0.35');
+        axis.setAttribute('stroke-dasharray', '1.2 1.2');
+        svg.appendChild(axis);
+      }
+
+      const edges = [];
+      for (let r = 0; r < CTRL_SIZE; r++) {
+        for (let c = 0; c < CTRL_SIZE; c++) {
+          const idxA = r * CTRL_SIZE + c;
+          const [x1, y1] = stagePt(pts[idxA]);
+          if (c < CTRL_SIZE - 1) {
+            const idxB = idxA + 1;
+            const [x2, y2] = stagePt(pts[idxB]);
+            const line = document.createElementNS(svgNS, 'line');
+            line.setAttribute('x1', x1); line.setAttribute('y1', y1);
+            line.setAttribute('x2', x2); line.setAttribute('y2', y2);
+            line.setAttribute('stroke', 'rgba(142, 41, 66, 0.4)');
+            line.setAttribute('stroke-width', '0.28');
+            svg.appendChild(line);
+            edges.push({ a: idxA, b: idxB, line });
+          }
+          if (r < CTRL_SIZE - 1) {
+            const idxB = (r + 1) * CTRL_SIZE + c;
+            const [x2, y2] = stagePt(pts[idxB]);
+            const line = document.createElementNS(svgNS, 'line');
+            line.setAttribute('x1', x1); line.setAttribute('y1', y1);
+            line.setAttribute('x2', x2); line.setAttribute('y2', y2);
+            line.setAttribute('stroke', 'rgba(142, 41, 66, 0.4)');
+            line.setAttribute('stroke-width', '0.28');
+            svg.appendChild(line);
+            edges.push({ a: idxA, b: idxB, line });
+          }
+        }
+      }
+      overlay.appendChild(svg);
+
+      const pins = new Array(pts.length);
+      pts.forEach((pt, idx) => {
+        const [sx, sy] = stagePt(pt);
+        const pin = document.createElement('div');
+        pin.className = 'warp-pin';
+        pin.style.left = `${sx}%`;
+        pin.style.top = `${sy}%`;
+        pin.addEventListener('pointerdown', (e) => startPinDrag(e, selected, idx));
+        overlay.appendChild(pin);
+        pins[idx] = pin;
+      });
+
+      overlayRefs = { type: 'warp', pins, edges };
+    }
+  }
+
+  function startEraseStroke(e, item, updateCursor) {
+    e.preventDefault();
+    e.stopPropagation();
+    const maskKey = (fitSubMode === 'mask_under' && item.category === 'outerwear') ? 'layer_mask' : 'avatar_mask';
+    if (!Array.isArray(item[maskKey])) item[maskKey] = [];
+
+    const rect = $('avatarStage').getBoundingClientRect();
+    const getPct = (ev) => ({
+      x: Number((((ev.clientX - rect.left) / rect.width) * 100).toFixed(2)),
+      y: Number((((ev.clientY - rect.top) / rect.height) * 100).toFixed(2))
+    });
+
+    const firstPt = getPct(e);
+    const stroke = { r: brushSize, mirror: mirrorMode, pts: [firstPt] };
+    item[maskKey].push(stroke);
+
+    const activeItems = getEquippedItemsSorted();
+    const selectedIdx = activeItems.findIndex(i => i.id === item.id);
+    const above = selectedIdx >= 0 ? activeItems.slice(selectedIdx + 1) : [];
+    const clothingCtx = $('clothingCanvas').getContext('2d');
+    const avatarCtx = $('avatarCanvas').getContext('2d');
+
+    if (maskKey === 'layer_mask') {
+      // Initial composite prepares underGhostCanvas and scratchCanvas once for the stroke
+      renderClothingCanvas(activeItems);
+    } else {
+      stampMaskSegment(avatarCtx, firstPt, null, stroke.r, stroke.mirror, STAGE_W, STAGE_H);
+    }
+
+    const onMove = (ev) => {
+      updateCursor(ev);
+      const pt = getPct(ev);
+      const last = stroke.pts[stroke.pts.length - 1];
+      if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.4) {
+        stroke.pts.push(pt);
+        if (maskKey === 'layer_mask') {
+          stampMaskSegment(scratchCtx, last, pt, stroke.r, stroke.mirror, STAGE_W, STAGE_H);
+          compositeMaskUnderLayers(clothingCtx, item, above);
+        } else {
+          stampMaskSegment(avatarCtx, last, pt, stroke.r, stroke.mirror, STAGE_W, STAGE_H);
+        }
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }
+
+  function startBoxMove(e, target, onAfterUpdate, rebuildOverlayOnEnd) {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = $('avatarStage').getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = target.offset_x;
+    const origY = target.offset_y;
+
+    const onMove = (ev) => {
+      target.offset_x = Number((origX + ((ev.clientX - startX) / rect.width) * 100).toFixed(2));
+      target.offset_y = Number((origY + ((ev.clientY - startY) / rect.height) * 100).toFixed(2));
+      if (onAfterUpdate) onAfterUpdate();
+      scheduleStageRender({ clothing: true });
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      if (rebuildOverlayOnEnd) scheduleStageRender({ overlay: true });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }
+
+  function startBoxResize(e, target, handle, onAfterUpdate) {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = $('avatarStage').getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const oX = target.offset_x;
+    const oY = target.offset_y;
+    const oW = target.width;
+    const oH = target.height;
+    const aspect = oH / oW;
+
+    const onMove = (ev) => {
+      const dx = ((ev.clientX - startX) / rect.width) * 100;
+      const dy = ((ev.clientY - startY) / rect.height) * 100;
+
+      let nx = oX, ny = oY, nw = oW, nh = oH;
+      const isCorner = handle.length === 2;
+
+      if (isCorner) {
+        if (handle.includes('e')) nw = Math.max(5, oW + dx);
+        if (handle.includes('w')) { nw = Math.max(5, oW - dx); nx = oX + (oW - nw); }
+        nh = nw * aspect;
+        if (handle.includes('n')) ny = oY + (oH - nh);
+      } else {
+        if (handle === 'e') nw = Math.max(5, oW + dx);
+        if (handle === 'w') { nw = Math.max(5, oW - dx); nx = oX + (oW - nw); }
+        if (handle === 's') nh = Math.max(4, oH + dy);
+        if (handle === 'n') { nh = Math.max(4, oH - dy); ny = oY + (oH - nh); }
+      }
+
+      target.offset_x = Number(nx.toFixed(2));
+      target.offset_y = Number(ny.toFixed(2));
+      target.width = Number(nw.toFixed(2));
+      target.height = Number(nh.toFixed(2));
+      if (onAfterUpdate) onAfterUpdate();
+      scheduleStageRender({ clothing: true });
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }
+
+  function startPinDrag(e, item, pinIdx) {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = $('avatarStage').getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origPt = { ...item.warp_points[pinIdx] };
+
+    const r = Math.floor(pinIdx / CTRL_SIZE);
+    const c = pinIdx % CTRL_SIZE;
+    const mirrorC = (CTRL_SIZE - 1) - c;
+    const mirrorIdx = r * CTRL_SIZE + mirrorC;
+    const origMirrorPt = mirrorIdx !== pinIdx ? { ...item.warp_points[mirrorIdx] } : null;
+
+    const rot = item.rotation || 0;
+    isDraggingWarp = true;
+
+    const onMove = (ev) => {
+      const dxStage = ((ev.clientX - startX) / rect.width) * 100;
+      const dyStage = ((ev.clientY - startY) / rect.height) * 100;
+      const [dxUnrot, dyUnrot] = rotateStagePoint(dxStage, dyStage, 0, 0, -rot);
+
+      const dxLocal = dxUnrot / item.width;
+      const dyLocal = dyUnrot / item.height;
+
+      item.warp_points[pinIdx] = {
+        x: Number((origPt.x + dxLocal).toFixed(4)),
+        y: Number((origPt.y + dyLocal).toFixed(4))
+      };
+
+      if (mirrorMode && origMirrorPt) {
+        item.warp_points[mirrorIdx] = {
+          x: Number((origMirrorPt.x - dxLocal).toFixed(4)),
+          y: Number((origMirrorPt.y + dyLocal).toFixed(4))
+        };
+      }
+
+      updateWarpOverlayInPlace(item);
+      scheduleStageRender({ clothing: true });
+    };
+    const cleanup = () => {
+      isDraggingWarp = false;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      // Re-render once at full mesh resolution when drag completes
+      scheduleStageRender({ clothing: true });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  }
+
+  function renderFitPanel() {
+    const chips = $('fitLayerChips');
+    const activeItems = getEquippedItemsSorted();
+
+    if (!activeItems.some(i => i.id === selectedFitItemId)) {
+      setSelectedFitItem(activeItems.length ? activeItems[activeItems.length - 1].id : null);
+    }
+
+    const frag = document.createDocumentFragment();
+    activeItems.forEach(item => {
+      const btn = document.createElement('button');
+      const active = item.id === selectedFitItemId;
+      btn.className = `text-xs font-medium px-3 py-1 rounded-full border transition ${
+        active ? 'bg-berry border-berry text-ivory shadow-sm' : 'bg-cream border-sand text-espresso hover:border-berryEdge'
+      }`;
+      btn.textContent = item.name;
+      btn.onclick = () => {
+        setSelectedFitItem(item.id);
+        renderFitPanel();
+        renderStage();
+      };
+      frag.appendChild(btn);
+    });
+    chips.replaceChildren(frag);
+
+    const selected = activeItems.find(i => i.id === selectedFitItemId);
+    if (!selected) {
+      $('selectedFitName').textContent = 'No item';
+      $('fitTools').classList.add('hidden');
+      return;
+    }
+
+    const isOuterwear = selected.category === 'outerwear';
+    const isShoes = selected.category === 'shoes';
+    const isSplit = Boolean(selected.split_config);
+
+    if (!isOuterwear && fitSubMode === 'mask_under') fitSubMode = 'box';
+    if (isSplit && fitSubMode === 'warp') fitSubMode = 'box';
+
+    $('selectedFitName').textContent = selected.name;
+    $('fitTools').classList.remove('hidden');
+    $('fitZSlider').value = selected.z_index;
+    $('fitZVal').textContent = selected.z_index;
+
+    $('cropTopSlider').value = selected.crop_top || 0;
+    $('cropTopVal').textContent = `${selected.crop_top || 0}%`;
+    $('cropBottomSlider').value = selected.crop_bottom || 0;
+    $('cropBottomVal').textContent = `${selected.crop_bottom || 0}%`;
+
+    const isBox = fitSubMode === 'box';
+    const isWarp = fitSubMode === 'warp';
+    const isErase = fitSubMode === 'erase';
+    const isMaskUnder = fitSubMode === 'mask_under';
+    const isAnyErase = isErase || isMaskUnder;
+
+    $('fitSubModeBar').className = `grid gap-1 bg-linen p-1 rounded-xl border border-sand ${isOuterwear ? 'grid-cols-4' : 'grid-cols-3'}`;
+    $('modeMaskUnderBtn').classList.toggle('hidden', !isOuterwear);
+
+    $('modeBoxBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isBox ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeWarpBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${
+      isSplit ? 'opacity-40 cursor-not-allowed text-taupe' : (isWarp ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso')
+    }`;
+    $('modeWarpBtn').disabled = isSplit;
+    $('modeEraseBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isErase ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeMaskUnderBtn').className = `${isOuterwear ? '' : 'hidden '}text-xs font-medium py-1.5 rounded-lg transition ${isMaskUnder ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
+
+    $('itemRotationRow').classList.toggle('hidden', !(isBox && !isSplit));
+    $('itemRotSlider').value = selected.rotation || 0;
+    $('itemRotVal').textContent = `${selected.rotation || 0}°`;
+
+    $('pairModeSection').classList.toggle('hidden', !(isBox && isShoes));
+    if (isShoes) {
+      const pMode = selected.split_config ? selected.split_config.mode : 'single';
+      $('pairSingleBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'single' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairSplitBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'split' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairMirrorBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'mirror' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+
+      $('pairActiveControls').classList.toggle('hidden', !isSplit);
+      if (isSplit) {
+        $('selectLeftPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'left' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+        $('selectRightPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'right' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+        $('splitLineRow').classList.toggle('hidden', pMode !== 'split');
+        const spPct = Math.round((selected.split_config.splitX || 0.5) * 100);
+        $('splitLineSlider').value = spPct;
+        $('splitLineVal').textContent = `${spPct}%`;
+
+        const activePiece = selected.split_config[activePairSide];
+        $('rotSideLabel').textContent = activePairSide === 'left' ? 'Left' : 'Right';
+        $('pieceRotSlider').value = activePiece.rotation || 0;
+        $('pieceRotVal').textContent = `${activePiece.rotation || 0}°`;
+      }
+    }
+
+    $('clearEraseBtn').textContent = isMaskUnder ? '🗑️ Clear Shirt Mask' : '🗑️ Clear Avatar Mask';
+
+    $('mirrorControlRow').classList.toggle('hidden', isBox && !isSplit);
+    $('eraserControls').classList.toggle('hidden', !isAnyErase);
+    $('trimControls').classList.toggle('hidden', isAnyErase);
+    $('resetRow').classList.toggle('hidden', isAnyErase || isSplit);
+
+    $('toggleMirrorBtn').textContent = mirrorMode ? 'ON' : 'OFF';
+    $('toggleMirrorBtn').className = `text-xs font-semibold px-3 py-1 rounded-full transition ${
+      mirrorMode ? 'bg-berry text-ivory' : 'bg-linen text-taupe border border-sand'
+    }`;
+  }
+
+  function renderOutfitTagFilterBar() {
+    const bar = $('outfitTagFilterBar');
+    const frag = document.createDocumentFragment();
+    const allTags = getAllOutfitTags();
+
+    const makePill = (label, value) => {
+      const active = activeOutfitTagFilter.toLowerCase() === value.toLowerCase();
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `text-xs font-medium px-3 py-1 rounded-full border transition ${
+        active
+          ? 'bg-berry text-ivory border-berry shadow-sm'
+          : 'bg-cream text-taupe border-sand hover:border-berryEdge hover:text-espresso'
+      }`;
+      btn.textContent = label;
+      btn.onclick = () => {
+        activeOutfitTagFilter = value;
+        renderOutfits();
+      };
+      return btn;
+    };
+
+    frag.appendChild(makePill('All', ''));
+    allTags.forEach(tag => frag.appendChild(makePill(tag, tag)));
+    bar.replaceChildren(frag);
+  }
+
+  function renderOutfits() {
+    renderOutfitTagFilterBar();
+    const list = $('outfitsList');
+
+    const filtered = activeOutfitTagFilter
+      ? state.outfits.filter(o => (o.tags || []).some(t => t.toLowerCase() === activeOutfitTagFilter.toLowerCase()))
+      : state.outfits;
+
+    if (!filtered.length) {
+      list.innerHTML = `<div class="sm:col-span-2 text-center py-10 px-4 bg-cream border border-dashed border-sand rounded-2xl text-sm text-taupe">${
+        activeOutfitTagFilter ? `No outfits in "${escapeHtml(activeOutfitTagFilter)}".` : 'No saved outfits yet.'
+      }</div>`;
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    filtered.forEach(outfit => {
+      const thumbs = (outfit.item_ids || [])
+        .map(id => getItemById(id))
+        .filter(Boolean)
+        .map(i => {
+          const src = getThumbUrl(i);
+          return src
+            ? `<img src="${src}" loading="lazy" decoding="async" alt="" title="${escapeHtml(i.name)}" class="w-11 h-11 object-contain bg-ivory rounded-lg border border-sand p-1" />`
+            : '';
+        })
+        .join('');
+
+      const tagPills = (outfit.tags || []).length
+        ? `<div class="flex flex-wrap gap-1">${outfit.tags.map(t => `<span class="text-[10px] font-medium bg-berrySoft text-berry px-2 py-0.5 rounded-full">${escapeHtml(t)}</span>`).join('')}</div>`
+        : '';
+
+      const card = document.createElement('div');
+      card.className = 'bg-cream hover:border-berryEdge border border-sand rounded-2xl p-3.5 space-y-2.5 transition flex flex-col justify-between';
+      card.innerHTML = `
+        <div class="space-y-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-serif font-semibold text-base text-espresso truncate">${escapeHtml(outfit.name)}</div>
+              ${outfit.notes ? `<div class="text-xs text-taupe line-clamp-2 mt-0.5">${escapeHtml(outfit.notes)}</div>` : ''}
+            </div>
+            <button class="del-outfit-btn text-xs text-taupe hover:text-berry px-1.5 py-0.5 rounded-full hover:bg-berrySoft transition" title="Delete Outfit">✕</button>
+          </div>
+          ${tagPills}
+          <div class="flex flex-wrap gap-1.5">${thumbs}</div>
+        </div>
+        <div class="flex gap-1.5 pt-1">
+          <button class="load-outfit-btn flex-1 text-xs font-medium bg-ivory hover:bg-berry hover:text-ivory text-berry border border-berryEdge py-1.5 rounded-xl transition">
+            Wear
+          </button>
+          <button class="edit-outfit-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-3 py-1.5 rounded-xl transition">
+            Edit
+          </button>
+        </div>
+      `;
+      card.querySelector('.load-outfit-btn').onclick = () => {
+        equipped = { outerwear: null, top: null, bottom: null, shoes: null, accessory: null };
+        (outfit.item_ids || []).forEach(id => {
+          const item = getItemById(id);
+          if (item) equipped[item.category] = item.id;
+        });
+        renderStage();
+        if (activeTab === 'style') renderSlotControls();
+        if (fitMode) renderFitPanel();
+      };
+      card.querySelector('.edit-outfit-btn').onclick = () => openEditOutfitModal(outfit);
+      card.querySelector('.del-outfit-btn').onclick = async () => {
+        if (!confirm(`Delete outfit "${outfit.name}"?`)) return;
+        try {
+          await apiFetch(`/api/outfits/${outfit.id}`, { method: 'DELETE' });
+          state.outfits = state.outfits.filter(o => o.id !== outfit.id);
+          renderOutfits();
+        } catch (err) {
+          alert(err.message);
+        }
+      };
+      frag.appendChild(card);
+    });
+
+    list.replaceChildren(frag);
+  }
+
+  function renderOutfitModalTags() {
+    const container = $('outfitModalTagChips');
+    const frag = document.createDocumentFragment();
+    const allTags = getAllOutfitTags();
+
+    allTags.forEach(tag => {
+      const isSelected = Array.from(modalSelectedTags).some(t => t.toLowerCase() === tag.toLowerCase());
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `text-xs font-medium px-3 py-1 rounded-full border transition ${
+        isSelected
+          ? 'bg-berry text-ivory border-berry shadow-sm'
+          : 'bg-cream text-espresso border-sand hover:border-berryEdge'
+      }`;
+      btn.textContent = tag;
+      btn.onclick = () => {
+        const existing = Array.from(modalSelectedTags).find(t => t.toLowerCase() === tag.toLowerCase());
+        if (existing) {
+          modalSelectedTags.delete(existing);
+        } else {
+          modalSelectedTags.add(tag);
+        }
+        renderOutfitModalTags();
+      };
+      frag.appendChild(btn);
+    });
+
+    container.replaceChildren(frag);
+  }
+
+  function renderOutfitSlotSelects(slotMap) {
+    const container = $('outfitSlotSelects');
+    const frag = document.createDocumentFragment();
+
+    CATEGORIES.forEach(cat => {
+      const catItems = state.items.filter(i => i.category === cat.id);
+      const selectedId = slotMap[cat.id] || '';
+      const row = document.createElement('div');
+      row.className = 'flex items-center gap-2';
+      row.innerHTML = `
+        <label class="text-xs text-taupe w-24 shrink-0">${cat.icon} ${escapeHtml(cat.label)}</label>
+        <select id="outfitSlot_${escapeHtml(cat.id)}" class="flex-1 bg-ivory border border-sand rounded-lg px-2.5 py-1.5 text-xs text-espresso focus:outline-none focus:border-berry">
+          <option value="">None</option>
+          ${catItems.map(i => `<option value="${escapeHtml(i.id)}" ${String(i.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(i.name)}</option>`).join('')}
+        </select>
+      `;
+      frag.appendChild(row);
+    });
+
+    container.replaceChildren(frag);
+  }
+
+  function addCustomOutfitTag() {
+    const input = $('customOutfitTagInput');
+    const val = input.value.trim();
+    if (!val) return;
+    const existing = getAllOutfitTags().find(t => t.toLowerCase() === val.toLowerCase());
+    const tagToUse = existing || val;
+    if (!existing) sessionCustomTags.push(tagToUse);
+    modalSelectedTags.add(tagToUse);
+    input.value = '';
+    renderOutfitModalTags();
+  }
+
+  function openSaveOutfitModal() {
+    const ids = Object.values(equipped).filter(Boolean);
+    if (!ids.length) return alert('Equip at least one item on your avatar first.');
+    $('outfitForm').reset();
+    $('editOutfitId').value = '';
+    $('outfitModalTitle').textContent = 'Save Outfit';
+    modalSelectedTags = new Set();
+    renderOutfitModalTags();
+    renderOutfitSlotSelects(equipped);
+    $('outfitModal').classList.remove('hidden');
+  }
+
+  function openEditOutfitModal(outfit) {
+    $('outfitForm').reset();
+    $('editOutfitId').value = outfit.id;
+    $('outfitModalTitle').textContent = 'Edit Outfit';
+    $('outfitName').value = outfit.name;
+    $('outfitNotes').value = outfit.notes || '';
+    modalSelectedTags = new Set(outfit.tags || []);
+
+    const slotMap = { outerwear: '', top: '', bottom: '', shoes: '', accessory: '' };
+    (outfit.item_ids || []).forEach(id => {
+      const item = getItemById(id);
+      if (item) slotMap[item.category] = item.id;
+    });
+
+    renderOutfitModalTags();
+    renderOutfitSlotSelects(slotMap);
+    $('outfitModal').classList.remove('hidden');
+  }
+
+  function renderClosetGrid() {
+    const grid = $('closetGrid');
+    const q = $('closetSearch').value.trim().toLowerCase();
+    const cat = $('closetFilterCategory').value;
+    const season = $('closetFilterSeason').value;
+    const warmth = $('closetFilterWarmth').value;
+    const color = $('closetFilterColor').value.trim().toLowerCase();
+    const loc = $('closetFilterLocation').value.trim().toLowerCase();
+
+    const filtered = state.items.filter(item => {
+      if (q && !item.name.toLowerCase().includes(q)) return false;
+      if (cat && item.category !== cat) return false;
+      if (season && !item.seasons.includes(season)) return false;
+      if (warmth && String(item.warmth) !== warmth) return false;
+      if (color && !item.color.toLowerCase().includes(color)) return false;
+      if (loc && !item.location.toLowerCase().includes(loc)) return false;
+      return true;
+    });
+
+    $('closetMatchCount').textContent = `${filtered.length} of ${state.items.length} items`;
+
+    if (!filtered.length) {
+      grid.innerHTML = '<div class="col-span-full text-center py-12 bg-ivory border border-dashed border-sand rounded-2xl text-sm text-taupe">No matching items.</div>';
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    filtered.forEach(item => {
+      const isEquipped = equipped[item.category] === item.id;
+      const seasonTags = item.seasons.length
+        ? item.seasons.map(s => `<span class="text-[10px] bg-linen text-taupe px-2 py-0.5 rounded-full">${escapeHtml(s)}</span>`).join('')
+        : '';
+      const thumbSrc = getThumbUrl(item);
+
+      const card = document.createElement('div');
+      card.className = `bg-ivory border rounded-2xl p-3 shadow-sm flex flex-col gap-2.5 transition ${
+        isEquipped ? 'border-berry ring-1 ring-berry/20' : 'border-sand hover:border-berryEdge'
+      }`;
+      card.innerHTML = `
+        <div class="h-36 stage-bg rounded-xl flex items-center justify-center p-2.5 border border-sand/60 relative">
+          ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />` : ''}
+          ${isEquipped ? '<span class="absolute top-2 right-2 text-[10px] font-semibold bg-berry text-ivory px-2 py-0.5 rounded-full">Wearing</span>' : ''}
+        </div>
+        <div class="min-w-0 space-y-1">
+          <div class="font-semibold text-sm text-espresso truncate">${escapeHtml(item.name)}</div>
+          <div class="text-[11px] text-taupe capitalize truncate">${escapeHtml(item.category)} • Warmth ${escapeHtml(item.warmth)}/5</div>
+          <div class="text-[11px] text-taupe/80 truncate">${escapeHtml(item.color || 'No color')} • ${escapeHtml(item.location)}</div>
+          ${seasonTags ? `<div class="flex flex-wrap gap-1 pt-0.5">${seasonTags}</div>` : ''}
+        </div>
+        <div class="flex gap-1.5 mt-auto pt-1">
+          <button class="try-item-btn flex-1 text-xs font-medium bg-berrySoft hover:bg-berry text-berry hover:text-ivory py-1.5 rounded-lg transition">Try On</button>
+          <button class="edit-item-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-2.5 py-1.5 rounded-lg transition">Edit</button>
+          <button class="del-item-btn text-xs font-medium bg-cream hover:bg-berrySoft text-taupe hover:text-berry px-2 py-1.5 rounded-lg border border-sand transition" title="Delete">✕</button>
+        </div>
+      `;
+      card.querySelector('.try-item-btn').onclick = () => {
+        equipped[item.category] = item.id;
+        setSelectedFitItem(item.id);
+        setActiveTab('style');
+      };
+      card.querySelector('.edit-item-btn').onclick = () => openEditModal(item);
+      card.querySelector('.del-item-btn').onclick = async () => {
+        if (!confirm(`Delete "${item.name}"?`)) return;
+        try {
+          await apiFetch(`/api/items/${item.id}`, { method: 'DELETE' });
+          evictItemCaches(item);
+          state.items = state.items.filter(i => i.id !== item.id);
+          rebuildItemIndex();
+          if (equipped[item.category] === item.id) equipped[item.category] = null;
+          if (selectedFitItemId === item.id) setSelectedFitItem(null);
+          renderAll();
+        } catch (err) {
+          alert(err.message);
+        }
+      };
+      frag.appendChild(card);
+    });
+
+    grid.replaceChildren(frag);
+  }
+
+  function renderAll() {
+    $('itemCountBadge').textContent = `${state.items.length} ${state.items.length === 1 ? 'item' : 'items'}`;
+    if (activeTab === 'closet') {
+      renderClosetGrid();
+    } else {
+      if (fitMode) renderFitPanel();
+      renderStage();
+      if (activeTab === 'outfits') renderOutfits();
+      if (activeTab === 'style') renderSlotControls();
+    }
+  }
+
+  function toggleFitMode() {
+    fitMode = !fitMode;
+    if (fitMode) {
+      fitBodyOpen = true;
+      $('fitPanelBody').classList.remove('hidden');
+      $('fitBodyChevron').textContent = '▾';
+      if (activeTab === 'closet') updateTabVisibility('style');
+    }
+    $('quickToggleFitBtn').textContent = `Adjust Fit: ${fitMode ? 'ON' : 'OFF'}`;
+    $('quickToggleFitBtn').className = fitMode
+      ? 'px-3 py-1 rounded-full bg-berry text-ivory border border-berry shadow-sm transition font-medium'
+      : 'px-3 py-1 rounded-full border border-transparent hover:text-berry hover:bg-berrySoft/50 transition font-medium';
+    $('fitPanel').classList.toggle('hidden', !fitMode);
+    if (fitMode) renderFitPanel();
+    if (activeTab === 'style') renderSlotControls();
+    renderStage();
+  }
+
+  function openAddItemModal() {
+    $('itemForm').reset();
+    $('editItemId').value = '';
+    $('itemModalTitle').textContent = 'Add Clothing Item';
+    $('imageUploadRow').classList.remove('hidden');
+    $('itemImage').required = true;
+    $('itemModal').classList.remove('hidden');
+  }
+
+  function openEditModal(item) {
+    $('editItemId').value = item.id;
+    $('itemModalTitle').textContent = 'Edit Clothing Item';
+    $('imageUploadRow').classList.add('hidden');
+    $('itemImage').required = false;
+    $('itemName').value = item.name;
+    $('itemCategory').value = item.category;
+    $('itemColor').value = item.color;
+    $('itemLocation').value = item.location;
+    $('itemWarmth').value = item.warmth;
+    document.querySelectorAll('input[name="season"]').forEach(cb => {
+      cb.checked = item.seasons.includes(cb.value);
+    });
+    $('itemModal').classList.remove('hidden');
+  }
+
+  // Keep cached overlay rect fresh on resize
+  window.addEventListener('resize', () => {
+    cachedOverlayRect = null;
+  });
+
+  // Tab listeners
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.onclick = () => setActiveTab(btn.dataset.tab);
+  });
+
+  // Settings modal listeners
+  $('openSettingsBtn').onclick = () => $('settingsModal').classList.remove('hidden');
+  $('closeSettingsModalBtn').onclick = () => $('settingsModal').classList.add('hidden');
+  $('settingsModal').onclick = (e) => {
+    if (e.target === $('settingsModal')) $('settingsModal').classList.add('hidden');
+  };
+
+  // Collapsible drawer listeners
+  $('toggleStyleFiltersBtn').onclick = () => {
+    styleFiltersOpen = !styleFiltersOpen;
+    $('styleFiltersBody').classList.toggle('hidden', !styleFiltersOpen);
+    $('styleFiltersChevron').textContent = styleFiltersOpen ? '▾' : '▸';
+  };
+
+  $('collapseFitHeaderBtn').onclick = () => {
+    fitBodyOpen = !fitBodyOpen;
+    $('fitPanelBody').classList.toggle('hidden', !fitBodyOpen);
+    $('fitBodyChevron').textContent = fitBodyOpen ? '▾' : '▸';
+  };
+
+  // Avatar & Action Listeners
+  $('avatarInput').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('image', file);
+    try {
+      const oldAvatar = state.avatar;
+      const data = await apiFetch('/api/avatar', { method: 'POST', body: fd });
+      if (oldAvatar && oldAvatar !== data.avatar) imageCache.delete(oldAvatar);
+      state.avatar = data.avatar;
+      $('settingsModal').classList.add('hidden');
+      renderStage();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  ['filterSeason', 'filterWarmth'].forEach(id => {
+    $(id).addEventListener('input', renderSlotControls);
+  });
+
+  $('clearFiltersBtn').onclick = () => {
+    $('filterSeason').value = '';
+    $('filterWarmth').value = '';
+    renderSlotControls();
+  };
+
+  const debouncedRenderClosetGrid = debounce(renderClosetGrid, 120);
+  ['closetSearch', 'closetFilterColor', 'closetFilterLocation'].forEach(id => {
+    $(id).addEventListener('input', debouncedRenderClosetGrid);
+  });
+  ['closetFilterCategory', 'closetFilterSeason', 'closetFilterWarmth'].forEach(id => {
+    $(id).addEventListener('input', renderClosetGrid);
+  });
+
+  $('clearClosetFiltersBtn').onclick = () => {
+    $('closetSearch').value = '';
+    $('closetFilterCategory').value = '';
+    $('closetFilterSeason').value = '';
+    $('closetFilterWarmth').value = '';
+    $('closetFilterColor').value = '';
+    $('closetFilterLocation').value = '';
+    renderClosetGrid();
+  };
+
+  $('clearStageBtn').onclick = () => {
+    equipped = { outerwear: null, top: null, bottom: null, shoes: null, accessory: null };
+    setSelectedFitItem(null);
+    renderStage();
+    if (activeTab === 'style') renderSlotControls();
+    if (fitMode) renderFitPanel();
+  };
+
+  $('quickToggleFitBtn').onclick = toggleFitMode;
+
+  $('modeBoxBtn').onclick = () => { fitSubMode = 'box'; renderFitPanel(); renderStage(); };
+  $('modeWarpBtn').onclick = () => { fitSubMode = 'warp'; renderFitPanel(); renderStage(); };
+  $('modeEraseBtn').onclick = () => { fitSubMode = 'erase'; renderFitPanel(); renderStage(); };
+  $('modeMaskUnderBtn').onclick = () => { fitSubMode = 'mask_under'; renderFitPanel(); renderStage(); };
+  $('toggleMirrorBtn').onclick = () => { mirrorMode = !mirrorMode; renderFitPanel(); renderStage(); };
+
+  // Single-item rotation listeners
+  $('itemRotSlider').oninput = (e) => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.rotation = Number(e.target.value);
+    $('itemRotVal').textContent = `${item.rotation}°`;
+    if (overlayRefs && overlayRefs.type === 'box') {
+      updateBoxElementStyle(overlayRefs.box, item);
+      scheduleStageRender({ clothing: true });
+    } else {
+      scheduleStageRender({ clothing: true, overlay: true });
+    }
+  };
+
+  $('resetItemRotBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.rotation = 0;
+    $('itemRotSlider').value = 0;
+    $('itemRotVal').textContent = '0°';
+    scheduleStageRender({ clothing: true, overlay: true });
+  };
+
+  // Shoe pair mode listeners
+  $('pairSingleBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.split_config = null;
+    renderFitPanel();
+    renderStage();
+  };
+
+  $('pairSplitBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.split_config = createSplitConfig(item, 'split');
+    activePairSide = 'left';
+    renderFitPanel();
+    renderStage();
+  };
+
+  $('pairMirrorBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.split_config = createSplitConfig(item, 'mirror');
+    activePairSide = 'left';
+    renderFitPanel();
+    renderStage();
+  };
+
+  $('selectLeftPieceBtn').onclick = () => { activePairSide = 'left'; renderFitPanel(); renderStage(); };
+  $('selectRightPieceBtn').onclick = () => { activePairSide = 'right'; renderFitPanel(); renderStage(); };
+
+  $('splitLineSlider').oninput = (e) => {
+    const item = getItemById(selectedFitItemId);
+    if (!item || !item.split_config) return;
+    item.split_config.splitX = Number(e.target.value) / 100;
+    $('splitLineVal').textContent = `${e.target.value}%`;
+    scheduleStageRender({ clothing: true });
+  };
+
+  $('pieceRotSlider').oninput = (e) => {
+    const item = getItemById(selectedFitItemId);
+    if (!item || !item.split_config) return;
+    item.split_config[activePairSide].rotation = Number(e.target.value);
+    syncMirroredPiece(item.split_config, activePairSide);
+    $('pieceRotVal').textContent = `${e.target.value}°`;
+    if (overlayRefs && overlayRefs.type === 'split') {
+      if (overlayRefs.boxes.left) updateBoxElementStyle(overlayRefs.boxes.left, item.split_config.left);
+      if (overlayRefs.boxes.right) updateBoxElementStyle(overlayRefs.boxes.right, item.split_config.right);
+      scheduleStageRender({ clothing: true });
+    } else {
+      scheduleStageRender({ clothing: true, overlay: true });
+    }
+  };
+
+  $('brushSizeSlider').oninput = (e) => {
+    brushSize = Number(e.target.value);
+    $('brushSizeVal').textContent = `${brushSize}%`;
+  };
+
+  $('undoEraseBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    const maskKey = (fitSubMode === 'mask_under' && item.category === 'outerwear') ? 'layer_mask' : 'avatar_mask';
+    if (!item[maskKey] || !item[maskKey].length) return;
+    item[maskKey].pop();
+    scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
+  };
+
+  $('clearEraseBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    const maskKey = (fitSubMode === 'mask_under' && item.category === 'outerwear') ? 'layer_mask' : 'avatar_mask';
+    item[maskKey] = [];
+    scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
+  };
+
+  $('cropTopSlider').oninput = (e) => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.crop_top = Number(e.target.value);
+    $('cropTopVal').textContent = `${item.crop_top}%`;
+    scheduleStageRender({ clothing: true });
+  };
+
+  $('cropBottomSlider').oninput = (e) => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.crop_bottom = Number(e.target.value);
+    $('cropBottomVal').textContent = `${item.crop_bottom}%`;
+    scheduleStageRender({ clothing: true });
+  };
+
+  $('fitZSlider').oninput = (e) => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.z_index = Number(e.target.value);
+    $('fitZVal').textContent = item.z_index;
+    scheduleStageRender({ clothing: true });
+  };
+
+  $('resetWarpBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.warp_points = null;
+    warpedCache.delete(item.id);
+    renderStage();
+  };
+
+  $('resetAspectBtn').onclick = () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    item.height = null;
+    warpedCache.delete(item.id);
+    renderStage();
+  };
+
+  $('saveFitBtn').onclick = async () => {
+    const item = getItemById(selectedFitItemId);
+    if (!item) return;
+    const btn = $('saveFitBtn');
+    try {
+      const updated = await apiFetch(`/api/items/${item.id}/transform`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          offset_x: item.offset_x,
+          offset_y: item.offset_y,
+          width: item.width,
+          height: item.height,
+          rotation: item.rotation || 0,
+          z_index: item.z_index,
+          warp_points: item.warp_points,
+          crop_top: item.crop_top || 0,
+          crop_bottom: item.crop_bottom || 0,
+          avatar_mask: item.avatar_mask || [],
+          layer_mask: item.layer_mask || [],
+          split_config: item.split_config || null
+        })
+      });
+      state.items = state.items.map(i => i.id === updated.id ? updated : i);
+      rebuildItemIndex();
+      btn.textContent = '✅ Saved!';
+      setTimeout(() => { btn.textContent = '💾 Save Item Position'; }, 1200);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  // Modal triggers
+  $('closetAddItemBtn').onclick = openAddItemModal;
+  $('inlineSaveOutfitBtn').onclick = openSaveOutfitModal;
+  $('cycleSaveOutfitBtn').onclick = openSaveOutfitModal;
+
+  $('addCustomOutfitTagBtn').onclick = addCustomOutfitTag;
+  $('customOutfitTagInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addCustomOutfitTag();
+    }
+  });
+
+  $('syncOutfitFromAvatarBtn').onclick = () => {
+    renderOutfitSlotSelects(equipped);
+  };
+
+  $('closeItemModalBtn').onclick = () => $('itemModal').classList.add('hidden');
+
+  $('itemForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const editId = $('editItemId').value;
+    const seasons = [...document.querySelectorAll('input[name="season"]:checked')].map(cb => cb.value);
+
+    try {
+      if (editId) {
+        const updated = await apiFetch(`/api/items/${editId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: $('itemName').value,
+            category: $('itemCategory').value,
+            color: $('itemColor').value,
+            location: $('itemLocation').value,
+            warmth: $('itemWarmth').value,
+            seasons
+          })
+        });
+        state.items = state.items.map(i => i.id === updated.id ? updated : i);
+        rebuildItemIndex();
+      } else {
+        const fd = new FormData();
+        fd.append('image', $('itemImage').files[0]);
+        fd.append('name', $('itemName').value);
+        fd.append('category', $('itemCategory').value);
+        fd.append('color', $('itemColor').value);
+        fd.append('location', $('itemLocation').value);
+        fd.append('warmth', $('itemWarmth').value);
+        fd.append('seasons', JSON.stringify(seasons));
+
+        const created = await apiFetch('/api/items', { method: 'POST', body: fd });
+        state.items.unshift(created);
+        rebuildItemIndex();
+        equipped[created.category] = created.id;
+        setSelectedFitItem(created.id);
+      }
+
+      $('itemModal').classList.add('hidden');
+      renderAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  $('closeOutfitModalBtn').onclick = () => $('outfitModal').classList.add('hidden');
+
+  $('outfitForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const editId = $('editOutfitId').value;
+    const item_ids = CATEGORIES
+      .map(cat => Number($(`outfitSlot_${cat.id}`).value))
+      .filter(Boolean);
+
+    if (!item_ids.length) return alert('Select at least one piece for this outfit.');
+
+    const payload = {
+      name: $('outfitName').value,
+      notes: $('outfitNotes').value,
+      tags: Array.from(modalSelectedTags),
+      item_ids
+    };
+
+    try {
+      if (editId) {
+        const updated = await apiFetch(`/api/outfits/${editId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        state.outfits = state.outfits.map(o => o.id === updated.id ? updated : o);
+      } else {
+        const created = await apiFetch('/api/outfits', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        state.outfits.unshift(created);
+      }
+
+      $('outfitModal').classList.add('hidden');
+      renderOutfits();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  loadState();
+})();
