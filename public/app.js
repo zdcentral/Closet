@@ -925,6 +925,7 @@
     const overlay = $('fitOverlay');
     overlay.innerHTML = '';
     overlay.style.cursor = 'default';
+    overlay.style.touchAction = '';
     overlay.onpointerdown = null;
     overlay.onpointermove = null;
     overlay.onpointerenter = null;
@@ -943,6 +944,7 @@
 
     if (fitSubMode === 'erase' || fitSubMode === 'mask_under') {
       overlay.style.cursor = 'none';
+      overlay.style.touchAction = 'none';
 
       if (mirrorMode) {
         const svgNS = 'http://www.w3.org/2000/svg';
@@ -1073,8 +1075,8 @@
           const isActive = activePairSide === side;
           const box = document.createElement('div');
           box.className = isActive
-            ? 'absolute border-2 border-berry bg-berry/5 cursor-move z-30'
-            : 'absolute border border-dashed border-berry/50 bg-berry/5 cursor-pointer z-20';
+            ? 'absolute border-2 border-berry bg-berry/5 cursor-move z-30 touch-none'
+            : 'absolute border border-dashed border-berry/50 bg-berry/5 cursor-pointer z-20 touch-none';
           updateBoxElementStyle(box, piece);
           sideBoxes[side] = box;
 
@@ -1118,7 +1120,7 @@
       }
 
       const box = document.createElement('div');
-      box.className = 'absolute border-2 border-berry bg-berry/5 cursor-move';
+      box.className = 'absolute border-2 border-berry bg-berry/5 cursor-move touch-none';
       updateBoxElementStyle(box, selected);
       overlayRefs = { type: 'box', box };
 
