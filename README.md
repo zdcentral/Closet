@@ -6,18 +6,16 @@ A lightweight, self-hosted virtual wardrobe web app for visualizing outfits on a
 
 ## ✨ Features
 
-* **Interactive Avatar Dressing:** Layer tops, bottoms, outerwear, and footwear onto your avatar to preview full outfits before getting dressed.
-* **Precision Fit Controls:** Fine-tune how each garment sits using mesh fit adjustments, trim sliders, mirror toggles, and individual shoe alignment.
-* **Outerwear Shirt Masking:** Automatically mask underlying shirts when layering jackets, sweaters, or coats.
-* **Outfit Categorization & Editing:** Save, tag, categorize, and update favorite outfits for quick daily selection.
-* **Kiosk & Tablet Friendly:** Clean, distraction-free interface suited for a dedicated wall-mounted display.
-* **Self-Hosted & Private:** All clothing cutouts, avatar assets, and outfit data stay local in a single `./data` volume backed by SQLite.
+- **Interactive Avatar Dressing:** Layer tops, bottoms, outerwear, and footwear onto your avatar to preview full outfits before getting dressed.
+- **Precision Fit Controls:** Fine-tune how each garment sits using mesh fit adjustments, trim sliders, mirror toggles, and individual shoe alignment.
+- **Outerwear Shirt Masking:** Automatically mask underlying shirts when layering jackets, sweaters, or coats.
+- **Outfit Categorization & Editing:** Save, tag, categorize, and update favorite outfits for quick daily selection.
+- **Kiosk & Tablet Friendly:** Clean, distraction-free interface suited for a dedicated wall-mounted display.
+- **Self-Hosted & Private:** All clothing cutouts, avatar assets, and outfit data stay local in a single `./data` volume backed by SQLite.
 
 ---
 
 ## 🐳 Quick Start (Docker Compose)
-
-1. Create a `docker-compose.yml` file:
 
 ```yaml
 services:
@@ -40,12 +38,16 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+```
 
+---
 
 ## 📦 Building & Publishing Images
+
 To compile a new version locally and push it to GitHub Container Registry (GHCR):
 
-```Bash
+```bash
 docker build -t ghcr.io/zdcentral/closet:latest -t ghcr.io/zdcentral/closet:1.0.1 .
 docker push ghcr.io/zdcentral/closet:latest
 docker push ghcr.io/zdcentral/closet:1.0.1
+```
