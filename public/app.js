@@ -132,9 +132,31 @@
   underGhostCanvas.height = STAGE_H;
   const underGhostCtx = underGhostCanvas.getContext('2d');
 
+  const CLOTHING_SLOTS = [
+    { id: 'outerwear', label: 'Outerwear', icon: '🧥', categories: ['outerwear'] },
+    { id: 'overshirt', label: 'Overshirt', icon: '👔', categories: ['top', 'outerwear'] },
+    { id: 'top',       label: 'Top',       icon: '👕', categories: ['top'] },
+    { id: 'bottom',    label: 'Bottom',    icon: '👖', categories: ['bottom'] },
+    { id: 'shoes',     label: 'Shoes',     icon: '👟', categories: ['shoes'] }
+  ];
+
+  const SLOT_ORDER_WEIGHT = { shoes: 0, bottom: 1, top: 2, overshirt: 3, outerwear: 4 };
+
+  function emptyEquipped() {
+    return {
+      outerwear: null,
+      overshirt: null,
+      top: null,
+      bottom: null,
+      shoes: null,
+      accessories: [null]
+    };
+  }
+
   let state = { avatar: null, items: [], outfits: [] };
   const itemsById = new Map();
-  let equipped = { outerwear: null, top: null, bottom: null, shoes: null, accessory: null };
+  let equipped = emptyEquipped();
+  let modalOutfitSlots = emptyEquipped();
   let activeTab = 'outfits';     // 'outfits' | 'style' | 'closet'
   let activeOutfitTagFilter = '';
   let modalSelectedTags = new Set();
@@ -288,11 +310,126 @@
     ];
   }
 
+  function getEquippedSlotForItem(id) {
+    if (!id) return null;
+    if (equipped.outerwear === id) return 'outerwear';
+    if (equipped.overshirt === id) return 'overshirt';
+    if (equipped.top === id) return 'top';
+    if (equipped.bottom === id) return 'bottom';
+    if (equipped.shoes === id) return 'shoes';
+    if (equipped.accessories.includes(id)) return 'accessory';
+    return null;
+  }
+
+  function isItemEquipped(id) {
+    return getEquippedSlotForItem(id) !== null;
+  }
+
+  function canItemMaskUnder(item) {
+    if (!item) return false;
+    const slot = getEquippedSlotForItem(item.id);
+    if (slot) return slot === 'outerwear' || slot === 'overshirt';
+    return item.category === 'outerwear';
+  }
+
+  function equipItemForTryOn(item) {
+    if (!item) return;
+    if (item.category === 'accessory') {
+      if (!equipped.accessories.includes(item.id)) {
+        const emptyIdx = equipped.accessories.indexOf(null);
+        if (emptyIdx >= 0) {
+          equipped.accessories[emptyIdx] = item.id;
+        } else {
+          equipped.accessories.push(item.id);
+        }
+      }
+      return;
+    }
+    equipped[item.category] = item.id;
+    if (equipped.overshirt === item.id) equipped.overshirt = null;
+  }
+
+  function removeItemFromEquipped(id) {
+    if (equipped.outerwear === id) equipped.outerwear = null;
+    if (equipped.overshirt === id) equipped.overshirt = null;
+    if (equipped.top === id) equipped.top = null;
+    if (equipped.bottom === id) equipped.bottom = null;
+    if (equipped.shoes === id) equipped.shoes = null;
+    equipped.accessories = equipped.accessories.filter(accId => accId !== id);
+    if (!equipped.accessories.length) equipped.accessories = [null];
+  }
+
+  function normalizeSlotsObject(rawSlots, fallbackItemIds = []) {
+    if (rawSlots && typeof rawSlots === 'object') {
+      const acc = Array.isArray(rawSlots.accessory_ids)
+        ? rawSlots.accessory_ids.filter(Boolean)
+        : (rawSlots.accessory_id ? [rawSlots.accessory_id] : []);
+      return {
+        outerwear: rawSlots.outerwear || null,
+        overshirt: rawSlots.overshirt || null,
+        top: rawSlots.top || null,
+        bottom: rawSlots.bottom || null,
+        shoes: rawSlots.shoes || null,
+        accessories: acc.length ? [...acc] : [null]
+      };
+    }
+
+    const res = emptyEquipped();
+    const acc = [];
+    for (const id of fallbackItemIds || []) {
+      const item = getItemById(id);
+      if (!item) continue;
+      if (item.category === 'shoes' && !res.shoes) res.shoes = id;
+      else if (item.category === 'bottom' && !res.bottom) res.bottom = id;
+      else if (item.category === 'top') {
+        if (!res.top) res.top = id;
+        else if (!res.overshirt && res.top !== id) res.overshirt = id;
+      } else if (item.category === 'outerwear') {
+        if (!res.outerwear) res.outerwear = id;
+        else if (!res.overshirt && res.outerwear !== id) {
+          res.overshirt = res.outerwear;
+          res.outerwear = id;
+        }
+      } else if (item.category === 'accessory') {
+        if (!acc.includes(id)) acc.push(id);
+      }
+    }
+    res.accessories = acc.length ? acc : [null];
+    return res;
+  }
+
+  function slotsToPayload(slotObj) {
+    const accessories = [];
+    for (const id of slotObj.accessories || []) {
+      if (id && !accessories.includes(id)) accessories.push(id);
+    }
+    const top = slotObj.top || null;
+    const outerwear = (slotObj.outerwear && slotObj.outerwear !== top) ? slotObj.outerwear : null;
+    const overshirt = (slotObj.overshirt && slotObj.overshirt !== top && slotObj.overshirt !== outerwear)
+      ? slotObj.overshirt
+      : null;
+
+    const slots = {
+      shoes: slotObj.shoes || null,
+      bottom: slotObj.bottom || null,
+      top,
+      overshirt,
+      outerwear,
+      accessory_ids: accessories
+    };
+
+    const item_ids = [];
+    for (const id of [slots.shoes, slots.bottom, slots.top, slots.overshirt, slots.outerwear, ...slots.accessory_ids]) {
+      if (id && !item_ids.includes(id)) item_ids.push(id);
+    }
+    return { slots, item_ids };
+  }
+
   function setSelectedFitItem(id) {
     selectedFitItemId = id;
     const item = getItemById(id);
     if (!item) return;
-    if (fitSubMode === 'mask_under' && item.category !== 'outerwear') fitSubMode = 'box';
+    if (fitSubMode === 'mask_under' && !canItemMaskUnder(item)) fitSubMode = 'box';
     if (fitSubMode === 'warp' && item.split_config) fitSubMode = 'box';
   }
 
@@ -593,7 +730,7 @@
     }
   }
 
-  function getFilteredItems(category) {
+  function getFilteredItemsByCategories(categories, excludeIds = null) {
     const season = $('filterSeason').value;
     const warmth = $('filterWarmth').value;
 
@@ -601,25 +738,67 @@
     $('styleFilterActiveDot').classList.toggle('hidden', !hasAny);
 
     return state.items.filter(item => {
-      if (item.category !== category) return false;
+      if (!categories.includes(item.category)) return false;
+      if (excludeIds && excludeIds.has(item.id)) return false;
       if (season && !item.seasons.includes(season)) return false;
       if (warmth && String(item.warmth) !== warmth) return false;
       return true;
     });
   }
 
-  function cycleSlot(category, dir) {
-    const pool = getFilteredItems(category);
+  function getSlotExcludeIds(slotId) {
+    const exclude = new Set();
+    if (slotId === 'overshirt') {
+      if (equipped.top) exclude.add(equipped.top);
+      if (equipped.outerwear) exclude.add(equipped.outerwear);
+    } else if (slotId === 'top' || slotId === 'outerwear') {
+      if (equipped.overshirt) exclude.add(equipped.overshirt);
+    }
+    return exclude;
+  }
+
+  function getAccessoryExcludeIds(slotIdx) {
+    const exclude = new Set();
+    for (let i = 0; i < equipped.accessories.length; i++) {
+      if (i !== slotIdx && equipped.accessories[i]) {
+        exclude.add(equipped.accessories[i]);
+      }
+    }
+    return exclude;
+  }
+
+  function cycleSlot(slotId, dir) {
+    const slotDef = CLOTHING_SLOTS.find(s => s.id === slotId);
+    if (!slotDef) return;
+    const pool = getFilteredItemsByCategories(slotDef.categories, getSlotExcludeIds(slotId));
     if (!pool.length) return;
-    const currentId = equipped[category];
+    const currentId = equipped[slotId];
     const idx = pool.findIndex(i => i.id === currentId);
     if (idx === -1) {
-      equipped[category] = dir > 0 ? pool[0].id : pool[pool.length - 1].id;
+      equipped[slotId] = dir > 0 ? pool[0].id : pool[pool.length - 1].id;
     } else {
       const nextIdx = (idx + dir + pool.length) % pool.length;
-      equipped[category] = pool[nextIdx].id;
+      equipped[slotId] = pool[nextIdx].id;
     }
-    if (fitMode) setSelectedFitItem(equipped[category]);
+    if (fitMode) setSelectedFitItem(equipped[slotId]);
+    renderStage();
+    renderSlotControls();
+    if (fitMode) renderFitPanel();
+  }
+
+  function cycleAccessorySlot(slotIdx, dir) {
+    if (slotIdx < 0 || slotIdx >= equipped.accessories.length) return;
+    const pool = getFilteredItemsByCategories(['accessory'], getAccessoryExcludeIds(slotIdx));
+    if (!pool.length) return;
+    const currentId = equipped.accessories[slotIdx];
+    const idx = pool.findIndex(i => i.id === currentId);
+    if (idx === -1) {
+      equipped.accessories[slotIdx] = dir > 0 ? pool[0].id : pool[pool.length - 1].id;
+    } else {
+      const nextIdx = (idx + dir + pool.length) % pool.length;
+      equipped.accessories[slotIdx] = pool[nextIdx].id;
+    }
+    if (fitMode) setSelectedFitItem(equipped.accessories[slotIdx]);
     renderStage();
     renderSlotControls();
     if (fitMode) renderFitPanel();
@@ -670,9 +849,10 @@
     const container = $('slotControls');
     const frag = document.createDocumentFragment();
 
-    CATEGORIES.forEach(cat => {
-      const pool = getFilteredItems(cat.id);
-      const currentItem = getItemById(equipped[cat.id]);
+    // 1. Core clothing slots (including Overshirt mid-layer between Outerwear and Top)
+    CLOTHING_SLOTS.forEach(slot => {
+      const pool = getFilteredItemsByCategories(slot.categories, getSlotExcludeIds(slot.id));
+      const currentItem = getItemById(equipped[slot.id]);
       const row = document.createElement('div');
       row.className = `flex items-center justify-between rounded-xl px-3.5 py-2.5 gap-3 border transition ${
         currentItem ? 'bg-berrySoft/35 border-berryEdge' : 'bg-cream border-sand'
@@ -683,31 +863,116 @@
           <div class="w-10 h-10 rounded-lg bg-ivory border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
             ${currentItem && thumbSrc
               ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
-              : `<span class="text-base opacity-60">${cat.icon}</span>`}
+              : `<span class="text-base opacity-60">${slot.icon}</span>`}
           </div>
           <div class="min-w-0 flex-1">
-            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe">${escapeHtml(cat.label)} <span class="opacity-70">(${pool.length})</span></div>
+            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe">${escapeHtml(slot.label)} <span class="opacity-70">(${pool.length})</span></div>
             <div class="text-sm font-semibold text-espresso truncate">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
           </div>
         </div>
         <div class="flex items-center gap-1.5">
-          <button data-cat="${escapeHtml(cat.id)}" data-dir="-1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
-          <button data-cat="${escapeHtml(cat.id)}" data-dir="1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
-          <button data-cat="${escapeHtml(cat.id)}" class="clear-slot-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-xs flex items-center justify-center transition" title="Remove">✕</button>
+          <button data-slot="${escapeHtml(slot.id)}" data-dir="-1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
+          <button data-slot="${escapeHtml(slot.id)}" data-dir="1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
+          <button data-slot="${escapeHtml(slot.id)}" class="clear-slot-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-xs flex items-center justify-center transition" title="Remove">✕</button>
         </div>
       `;
       frag.appendChild(row);
     });
 
+    // 2. Dynamic accessory slots (1 by default, unlimited via "+ Add Accessory")
+    if (!equipped.accessories.length) equipped.accessories = [null];
+    const accCount = equipped.accessories.length;
+
+    equipped.accessories.forEach((accId, idx) => {
+      const pool = getFilteredItemsByCategories(['accessory'], getAccessoryExcludeIds(idx));
+      const currentItem = getItemById(accId);
+      const label = accCount > 1 ? `Accessory ${idx + 1}` : 'Accessory';
+      const thumbSrc = currentItem ? getThumbUrl(currentItem) : '';
+      const row = document.createElement('div');
+      row.className = `flex items-center justify-between rounded-xl px-3.5 py-2.5 gap-2 border transition ${
+        currentItem ? 'bg-berrySoft/35 border-berryEdge' : 'bg-cream border-sand'
+      }`;
+      const reorderBtns = accCount > 1 ? `
+        <div class="flex flex-col gap-0.5 mr-0.5">
+          <button data-acc-idx="${idx}" data-move="-1" class="move-acc-btn text-[10px] leading-none text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === 0 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === 0 ? 'disabled' : ''} title="Move behind">↑</button>
+          <button data-acc-idx="${idx}" data-move="1" class="move-acc-btn text-[10px] leading-none text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === accCount - 1 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === accCount - 1 ? 'disabled' : ''} title="Move in front">↓</button>
+        </div>
+      ` : '';
+      row.innerHTML = `
+        <div class="flex items-center gap-3 min-w-0 flex-1">
+          <div class="w-10 h-10 rounded-lg bg-ivory border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
+            ${currentItem && thumbSrc
+              ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
+              : '<span class="text-base opacity-60">🧢</span>'}
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe">${escapeHtml(label)} <span class="opacity-70">(${pool.length})</span></div>
+            <div class="text-sm font-semibold text-espresso truncate">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-1">
+          ${reorderBtns}
+          <button data-acc-idx="${idx}" data-dir="-1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
+          <button data-acc-idx="${idx}" data-dir="1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
+          <button data-acc-idx="${idx}" class="remove-acc-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-xs flex items-center justify-center transition" title="${accCount > 1 ? 'Remove slot' : 'Clear'}">✕</button>
+        </div>
+      `;
+      frag.appendChild(row);
+    });
+
+    // Subtle "+ Add Accessory" button
+    const addAccBtn = document.createElement('button');
+    addAccBtn.type = 'button';
+    addAccBtn.id = 'addAccessorySlotBtn';
+    addAccBtn.className = 'w-full text-xs font-medium text-taupe hover:text-berry bg-cream/60 hover:bg-berrySoft/40 border border-dashed border-sand hover:border-berryEdge py-1.5 rounded-xl transition';
+    addAccBtn.textContent = '+ Add Accessory';
+    addAccBtn.onclick = () => {
+      equipped.accessories.push(null);
+      renderSlotControls();
+    };
+    frag.appendChild(addAccBtn);
+
     container.replaceChildren(frag);
 
     container.querySelectorAll('.cycle-btn').forEach(btn => {
-      btn.onclick = () => cycleSlot(btn.dataset.cat, Number(btn.dataset.dir));
+      btn.onclick = () => cycleSlot(btn.dataset.slot, Number(btn.dataset.dir));
     });
     container.querySelectorAll('.clear-slot-btn').forEach(btn => {
       btn.onclick = () => {
-        if (selectedFitItemId === equipped[btn.dataset.cat]) setSelectedFitItem(null);
-        equipped[btn.dataset.cat] = null;
+        const slotId = btn.dataset.slot;
+        if (selectedFitItemId === equipped[slotId]) setSelectedFitItem(null);
+        equipped[slotId] = null;
+        renderStage();
+        renderSlotControls();
+        if (fitMode) renderFitPanel();
+      };
+    });
+    container.querySelectorAll('.cycle-acc-btn').forEach(btn => {
+      btn.onclick = () => cycleAccessorySlot(Number(btn.dataset.accIdx), Number(btn.dataset.dir));
+    });
+    container.querySelectorAll('.move-acc-btn').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.accIdx);
+        const target = idx + Number(btn.dataset.move);
+        if (target < 0 || target >= equipped.accessories.length) return;
+        const tmp = equipped.accessories[idx];
+        equipped.accessories[idx] = equipped.accessories[target];
+        equipped.accessories[target] = tmp;
+        renderStage();
+        renderSlotControls();
+        if (fitMode) renderFitPanel();
+      };
+    });
+    container.querySelectorAll('.remove-acc-btn').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.accIdx);
+        const removedId = equipped.accessories[idx];
+        if (selectedFitItemId && selectedFitItemId === removedId) setSelectedFitItem(null);
+        if (equipped.accessories.length > 1) {
+          equipped.accessories.splice(idx, 1);
+        } else {
+          equipped.accessories[0] = null;
+        }
         renderStage();
         renderSlotControls();
         if (fitMode) renderFitPanel();
@@ -903,14 +1168,62 @@
   }
 
   function getEquippedItemsSorted() {
-    const list = [];
-    const ids = Object.values(equipped);
-    for (let i = 0; i < ids.length; i++) {
-      const item = getItemById(ids[i]);
-      if (item) list.push(item);
+    const seen = new Set();
+    const clothingEntries = [];
+
+    const addClothing = (slot) => {
+      const id = equipped[slot];
+      if (!id || seen.has(id)) return;
+      const item = getItemById(id);
+      if (!item) return;
+      seen.add(id);
+      clothingEntries.push({
+        slot,
+        item,
+        effZ: Number(item.z_index) || 0,
+        weight: SLOT_ORDER_WEIGHT[slot] ?? 0
+      });
+    };
+
+    addClothing('shoes');
+    addClothing('bottom');
+    addClothing('top');
+    addClothing('overshirt');
+    addClothing('outerwear');
+
+    // Enforce strict inner-to-outer torso z-order: top < overshirt < outerwear
+    const topEntry = clothingEntries.find(e => e.slot === 'top');
+    const overshirtEntry = clothingEntries.find(e => e.slot === 'overshirt');
+    const outerwearEntry = clothingEntries.find(e => e.slot === 'outerwear');
+
+    if (overshirtEntry && topEntry && overshirtEntry.effZ <= topEntry.effZ) {
+      overshirtEntry.effZ = topEntry.effZ + 0.1;
     }
-    list.sort((a, b) => a.z_index - b.z_index);
-    return list;
+    if (outerwearEntry) {
+      const minBelow = Math.max(
+        topEntry ? topEntry.effZ + 0.2 : -Infinity,
+        overshirtEntry ? overshirtEntry.effZ + 0.1 : -Infinity
+      );
+      if (outerwearEntry.effZ <= minBelow) {
+        outerwearEntry.effZ = minBelow;
+      }
+    }
+
+    clothingEntries.sort((a, b) => (a.effZ - b.effZ) || (a.weight - b.weight));
+
+    const result = clothingEntries.map(e => e.item);
+
+    // Render all accessories on top of clothing layers in exact slot order
+    for (let i = 0; i < equipped.accessories.length; i++) {
+      const id = equipped.accessories[i];
+      if (!id || seen.has(id)) continue;
+      const item = getItemById(id);
+      if (!item) continue;
+      seen.add(id);
+      result.push(item);
+    }
+
+    return result;
   }
 
   function renderClothingCanvas(activeItems) {
@@ -920,7 +1233,7 @@
 
     const selectedIdx = activeItems.findIndex(i => i.id === selectedFitItemId);
     const selected = selectedIdx >= 0 ? activeItems[selectedIdx] : null;
-    const showUnderGhost = fitMode && fitSubMode === 'mask_under' && selected && selected.category === 'outerwear';
+    const showUnderGhost = fitMode && fitSubMode === 'mask_under' && selected && canItemMaskUnder(selected);
 
     if (showUnderGhost) {
       const below = activeItems.slice(0, selectedIdx);
@@ -938,7 +1251,7 @@
 
       scratchCtx.clearRect(0, 0, STAGE_W, STAGE_H);
       below.forEach(item => {
-        if (item.category === 'outerwear' && item.layer_mask && item.layer_mask.length) {
+        if (canItemMaskUnder(item) && item.layer_mask && item.layer_mask.length) {
           applyMaskStrokes(scratchCtx, item.layer_mask, STAGE_W, STAGE_H);
         }
         const img = getImage(item.image_path);
@@ -954,7 +1267,7 @@
     }
 
     activeItems.forEach(item => {
-      if (item.category === 'outerwear' && item.layer_mask && item.layer_mask.length) {
+      if (canItemMaskUnder(item) && item.layer_mask && item.layer_mask.length) {
         applyMaskStrokes(ctx, item.layer_mask, canvas.width, canvas.height);
       }
       const img = getImage(item.image_path);
@@ -973,7 +1286,7 @@
       drawWarpedItem(ctx, selected, selImg, STAGE_W, STAGE_H);
     }
     above.forEach(item => {
-      if (item.category === 'outerwear' && item.layer_mask && item.layer_mask.length) {
+      if (canItemMaskUnder(item) && item.layer_mask && item.layer_mask.length) {
         applyMaskStrokes(ctx, item.layer_mask, STAGE_W, STAGE_H);
       }
       const img = getImage(item.image_path);
@@ -1328,7 +1641,7 @@
   function startEraseStroke(e, item, updateCursor) {
     e.preventDefault();
     e.stopPropagation();
-    const maskKey = (fitSubMode === 'mask_under' && item.category === 'outerwear') ? 'layer_mask' : 'avatar_mask';
+    const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
     if (!Array.isArray(item[maskKey])) item[maskKey] = [];
 
     const rect = $('avatarStage').getBoundingClientRect();
@@ -1539,11 +1852,12 @@
       return;
     }
 
-    const isOuterwear = selected.category === 'outerwear';
+    const canMaskUnder = canItemMaskUnder(selected);
+    const activeSlot = getEquippedSlotForItem(selected.id);
     const isShoes = selected.category === 'shoes';
     const isSplit = Boolean(selected.split_config);
 
-    if (!isOuterwear && fitSubMode === 'mask_under') fitSubMode = 'box';
+    if (!canMaskUnder && fitSubMode === 'mask_under') fitSubMode = 'box';
     if (isSplit && fitSubMode === 'warp') fitSubMode = 'box';
 
     $('selectedFitName').textContent = selected.name;
@@ -1562,8 +1876,9 @@
     const isMaskUnder = fitSubMode === 'mask_under';
     const isAnyErase = isErase || isMaskUnder;
 
-    $('fitSubModeBar').className = `grid gap-1 bg-linen p-1 rounded-xl border border-sand ${isOuterwear ? 'grid-cols-4' : 'grid-cols-3'}`;
-    $('modeMaskUnderBtn').classList.toggle('hidden', !isOuterwear);
+    $('fitSubModeBar').className = `grid gap-1 bg-linen p-1 rounded-xl border border-sand ${canMaskUnder ? 'grid-cols-4' : 'grid-cols-3'}`;
+    $('modeMaskUnderBtn').classList.toggle('hidden', !canMaskUnder);
+    $('modeMaskUnderBtn').textContent = activeSlot === 'overshirt' ? '👕 Mask Top' : '👕 Mask Under';
 
     $('modeBoxBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isBox ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
     $('modeWarpBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${
@@ -1571,7 +1886,7 @@
     }`;
     $('modeWarpBtn').disabled = isSplit;
     $('modeEraseBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isErase ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
-    $('modeMaskUnderBtn').className = `${isOuterwear ? '' : 'hidden '}text-xs font-medium py-1.5 rounded-lg transition ${isMaskUnder ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeMaskUnderBtn').className = `${canMaskUnder ? '' : 'hidden '}text-xs font-medium py-1.5 rounded-lg transition ${isMaskUnder ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
 
     $('itemRotationRow').classList.toggle('hidden', !(isBox && !isSplit));
     $('itemRotSlider').value = selected.rotation || 0;
@@ -1600,7 +1915,9 @@
       }
     }
 
-    $('clearEraseBtn').textContent = isMaskUnder ? '🗑️ Clear Shirt Mask' : '🗑️ Clear Avatar Mask';
+    $('clearEraseBtn').textContent = isMaskUnder
+      ? (activeSlot === 'overshirt' ? '🗑️ Clear Top Mask' : '🗑️ Clear Under Mask')
+      : '🗑️ Clear Avatar Mask';
 
     $('mirrorControlRow').classList.toggle('hidden', isBox && !isSplit);
     $('eraserControls').classList.toggle('hidden', !isAnyErase);
@@ -1657,7 +1974,9 @@
 
     const frag = document.createDocumentFragment();
     filtered.forEach(outfit => {
-      const thumbs = (outfit.item_ids || [])
+      const normalized = normalizeSlotsObject(outfit.slots, outfit.item_ids);
+      const displayIds = slotsToPayload(normalized).item_ids;
+      const thumbs = displayIds
         .map(id => getItemById(id))
         .filter(Boolean)
         .map(i => {
@@ -1696,11 +2015,7 @@
         </div>
       `;
       card.querySelector('.load-outfit-btn').onclick = () => {
-        equipped = { outerwear: null, top: null, bottom: null, shoes: null, accessory: null };
-        (outfit.item_ids || []).forEach(id => {
-          const item = getItemById(id);
-          if (item) equipped[item.category] = item.id;
-        });
+        equipped = normalizeSlotsObject(outfit.slots, outfit.item_ids);
         renderStage();
         if (activeTab === 'style') renderSlotControls();
         if (fitMode) renderFitPanel();
@@ -1752,24 +2067,110 @@
     container.replaceChildren(frag);
   }
 
-  function renderOutfitSlotSelects(slotMap) {
+  function renderOutfitSlotSelects(slotState) {
+    if (slotState) {
+      modalOutfitSlots = {
+        outerwear: slotState.outerwear || null,
+        overshirt: slotState.overshirt || null,
+        top: slotState.top || null,
+        bottom: slotState.bottom || null,
+        shoes: slotState.shoes || null,
+        accessories: Array.isArray(slotState.accessories) && slotState.accessories.length
+          ? [...slotState.accessories]
+          : [null]
+      };
+    }
+
     const container = $('outfitSlotSelects');
     const frag = document.createDocumentFragment();
 
-    CATEGORIES.forEach(cat => {
-      const catItems = state.items.filter(i => i.category === cat.id);
-      const selectedId = slotMap[cat.id] || '';
+    // 1. Clothing slot selects (including Overshirt mid-layer)
+    CLOTHING_SLOTS.forEach(slot => {
+      const selectedId = modalOutfitSlots[slot.id] || '';
+      const excluded = new Set();
+      if (slot.id === 'overshirt') {
+        if (modalOutfitSlots.top) excluded.add(modalOutfitSlots.top);
+        if (modalOutfitSlots.outerwear) excluded.add(modalOutfitSlots.outerwear);
+      } else if (slot.id === 'top' || slot.id === 'outerwear') {
+        if (modalOutfitSlots.overshirt) excluded.add(modalOutfitSlots.overshirt);
+      }
+
+      const pool = state.items.filter(i => slot.categories.includes(i.category) && (!excluded.has(i.id) || i.id === selectedId));
       const row = document.createElement('div');
       row.className = 'flex items-center gap-2';
       row.innerHTML = `
-        <label class="text-xs text-taupe w-24 shrink-0">${cat.icon} ${escapeHtml(cat.label)}</label>
-        <select id="outfitSlot_${escapeHtml(cat.id)}" class="flex-1 bg-ivory border border-sand rounded-lg px-2.5 py-1.5 text-xs text-espresso focus:outline-none focus:border-berry">
+        <label class="text-xs text-taupe w-24 shrink-0">${slot.icon} ${escapeHtml(slot.label)}</label>
+        <select data-modal-slot="${escapeHtml(slot.id)}" class="modal-slot-select flex-1 min-w-0 bg-ivory border border-sand rounded-lg px-2.5 py-1.5 text-xs text-espresso focus:outline-none focus:border-berry">
           <option value="">None</option>
-          ${catItems.map(i => `<option value="${escapeHtml(i.id)}" ${String(i.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(i.name)}</option>`).join('')}
+          ${pool.map(i => `<option value="${escapeHtml(i.id)}" ${String(i.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(i.name)}</option>`).join('')}
         </select>
       `;
+      row.querySelector('select').onchange = (e) => {
+        modalOutfitSlots[slot.id] = Number(e.target.value) || null;
+        renderOutfitSlotSelects();
+      };
       frag.appendChild(row);
     });
+
+    // 2. Dynamic accessory slot selects
+    if (!modalOutfitSlots.accessories.length) modalOutfitSlots.accessories = [null];
+    const accItems = state.items.filter(i => i.category === 'accessory');
+    const accCount = modalOutfitSlots.accessories.length;
+
+    modalOutfitSlots.accessories.forEach((selectedId, idx) => {
+      const otherIds = new Set(
+        modalOutfitSlots.accessories.filter((id, i) => i !== idx && id)
+      );
+      const label = accCount > 1 ? `Accessory ${idx + 1}` : 'Accessory';
+      const row = document.createElement('div');
+      row.className = 'flex items-center gap-1.5';
+      const reorderBtns = accCount > 1 ? `
+        <button type="button" data-m-acc-idx="${idx}" data-move="-1" class="modal-acc-move text-[10px] text-taupe hover:text-berry px-1 py-1 rounded ${idx === 0 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === 0 ? 'disabled' : ''} title="Move behind">↑</button>
+        <button type="button" data-m-acc-idx="${idx}" data-move="1" class="modal-acc-move text-[10px] text-taupe hover:text-berry px-1 py-1 rounded ${idx === accCount - 1 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === accCount - 1 ? 'disabled' : ''} title="Move in front">↓</button>
+      ` : '';
+      row.innerHTML = `
+        <label class="text-xs text-taupe w-24 shrink-0">🧢 ${escapeHtml(label)}</label>
+        <select data-m-acc-idx="${idx}" class="modal-acc-select flex-1 min-w-0 bg-ivory border border-sand rounded-lg px-2.5 py-1.5 text-xs text-espresso focus:outline-none focus:border-berry">
+          <option value="">None</option>
+          ${accItems.map(i => `<option value="${escapeHtml(i.id)}" ${String(i.id) === String(selectedId) ? 'selected' : ''} ${otherIds.has(i.id) ? 'disabled' : ''}>${escapeHtml(i.name)}</option>`).join('')}
+        </select>
+        ${reorderBtns}
+        <button type="button" data-m-acc-idx="${idx}" class="modal-acc-remove text-xs text-taupe hover:text-berry px-1.5 py-1 rounded-lg hover:bg-berrySoft transition" title="${accCount > 1 ? 'Remove' : 'Clear'}">✕</button>
+      `;
+      row.querySelector('select').onchange = (e) => {
+        modalOutfitSlots.accessories[idx] = Number(e.target.value) || null;
+        renderOutfitSlotSelects();
+      };
+      row.querySelectorAll('.modal-acc-move').forEach(btn => {
+        btn.onclick = () => {
+          const target = idx + Number(btn.dataset.move);
+          if (target < 0 || target >= modalOutfitSlots.accessories.length) return;
+          const tmp = modalOutfitSlots.accessories[idx];
+          modalOutfitSlots.accessories[idx] = modalOutfitSlots.accessories[target];
+          modalOutfitSlots.accessories[target] = tmp;
+          renderOutfitSlotSelects();
+        };
+      });
+      row.querySelector('.modal-acc-remove').onclick = () => {
+        if (modalOutfitSlots.accessories.length > 1) {
+          modalOutfitSlots.accessories.splice(idx, 1);
+        } else {
+          modalOutfitSlots.accessories[0] = null;
+        }
+        renderOutfitSlotSelects();
+      };
+      frag.appendChild(row);
+    });
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'w-full text-[11px] font-medium text-taupe hover:text-berry bg-ivory hover:bg-berrySoft/40 border border-dashed border-sand hover:border-berryEdge py-1 rounded-lg transition';
+    addBtn.textContent = '+ Add Accessory';
+    addBtn.onclick = () => {
+      modalOutfitSlots.accessories.push(null);
+      renderOutfitSlotSelects();
+    };
+    frag.appendChild(addBtn);
 
     container.replaceChildren(frag);
   }
@@ -1787,8 +2188,8 @@
   }
 
   function openSaveOutfitModal() {
-    const ids = Object.values(equipped).filter(Boolean);
-    if (!ids.length) return alert('Equip at least one item on your avatar first.');
+    const { item_ids } = slotsToPayload(equipped);
+    if (!item_ids.length) return alert('Equip at least one item on your avatar first.');
     $('outfitForm').reset();
     $('editOutfitId').value = '';
     $('outfitModalTitle').textContent = 'Save Outfit';
@@ -1806,14 +2207,9 @@
     $('outfitNotes').value = outfit.notes || '';
     modalSelectedTags = new Set(outfit.tags || []);
 
-    const slotMap = { outerwear: '', top: '', bottom: '', shoes: '', accessory: '' };
-    (outfit.item_ids || []).forEach(id => {
-      const item = getItemById(id);
-      if (item) slotMap[item.category] = item.id;
-    });
-
+    const slotState = normalizeSlotsObject(outfit.slots, outfit.item_ids);
     renderOutfitModalTags();
-    renderOutfitSlotSelects(slotMap);
+    renderOutfitSlotSelects(slotState);
     $('outfitModal').classList.remove('hidden');
   }
 
@@ -1845,7 +2241,7 @@
 
     const frag = document.createDocumentFragment();
     filtered.forEach(item => {
-      const isEquipped = equipped[item.category] === item.id;
+      const isEquipped = isItemEquipped(item.id);
       const seasonTags = item.seasons.length
         ? item.seasons.map(s => `<span class="text-[10px] bg-linen text-taupe px-2 py-0.5 rounded-full">${escapeHtml(s)}</span>`).join('')
         : '';
@@ -1873,7 +2269,7 @@
         </div>
       `;
       card.querySelector('.try-item-btn').onclick = () => {
-        equipped[item.category] = item.id;
+        equipItemForTryOn(item);
         setSelectedFitItem(item.id);
         setActiveTab('style');
       };
@@ -1885,7 +2281,7 @@
           evictItemCaches(item);
           state.items = state.items.filter(i => i.id !== item.id);
           rebuildItemIndex();
-          if (equipped[item.category] === item.id) equipped[item.category] = null;
+          removeItemFromEquipped(item.id);
           if (selectedFitItemId === item.id) setSelectedFitItem(null);
           renderAll();
         } catch (err) {
@@ -2229,7 +2625,7 @@
   };
 
   $('clearStageBtn').onclick = () => {
-    equipped = { outerwear: null, top: null, bottom: null, shoes: null, accessory: null };
+    equipped = emptyEquipped();
     setSelectedFitItem(null);
     renderStage();
     if (activeTab === 'style') renderSlotControls();
@@ -2328,7 +2724,7 @@
   $('undoEraseBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
     if (!item) return;
-    const maskKey = (fitSubMode === 'mask_under' && item.category === 'outerwear') ? 'layer_mask' : 'avatar_mask';
+    const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
     if (!item[maskKey] || !item[maskKey].length) return;
     item[maskKey].pop();
     scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
@@ -2337,7 +2733,7 @@
   $('clearEraseBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
     if (!item) return;
-    const maskKey = (fitSubMode === 'mask_under' && item.category === 'outerwear') ? 'layer_mask' : 'avatar_mask';
+    const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
     item[maskKey] = [];
     scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
   };
@@ -2467,7 +2863,7 @@
         const created = await apiFetch('/api/items', { method: 'POST', body: fd });
         state.items.unshift(created);
         rebuildItemIndex();
-        equipped[created.category] = created.id;
+        equipItemForTryOn(created);
         setSelectedFitItem(created.id);
       }
 
@@ -2483,9 +2879,7 @@
   $('outfitForm').onsubmit = async (e) => {
     e.preventDefault();
     const editId = $('editOutfitId').value;
-    const item_ids = CATEGORIES
-      .map(cat => Number($(`outfitSlot_${cat.id}`).value))
-      .filter(Boolean);
+    const { slots, item_ids } = slotsToPayload(modalOutfitSlots);
 
     if (!item_ids.length) return alert('Select at least one piece for this outfit.');
 
@@ -2493,6 +2887,7 @@
       name: $('outfitName').value,
       notes: $('outfitNotes').value,
       tags: Array.from(modalSelectedTags),
+      slots,
       item_ids
     };
 

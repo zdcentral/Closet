@@ -60,6 +60,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     item_ids TEXT NOT NULL,
+    slots TEXT DEFAULT NULL,
     seasons TEXT DEFAULT '[]',
     tags TEXT DEFAULT '[]',
     notes TEXT DEFAULT '',
@@ -92,6 +93,9 @@ for (const [col, def] of itemMigrations) {
 const outfitCols = new Set(db.prepare('PRAGMA table_info(outfits)').all().map(c => c.name));
 if (!outfitCols.has('tags')) {
   db.exec("ALTER TABLE outfits ADD COLUMN tags TEXT DEFAULT '[]'");
+}
+if (!outfitCols.has('slots')) {
+  db.exec('ALTER TABLE outfits ADD COLUMN slots TEXT DEFAULT NULL');
 }
 
 // Precompiled prepared statements for fast request handling
@@ -131,12 +135,12 @@ const stmts = {
   listOutfits: db.prepare('SELECT * FROM outfits ORDER BY created_at DESC, id DESC'),
   getOutfitById: db.prepare('SELECT * FROM outfits WHERE id = ?'),
   insertOutfit: db.prepare(`
-    INSERT INTO outfits (name, item_ids, seasons, tags, notes)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO outfits (name, item_ids, slots, seasons, tags, notes)
+    VALUES (?, ?, ?, ?, ?, ?)
   `),
   updateOutfit: db.prepare(`
     UPDATE outfits
-    SET name = ?, item_ids = ?, tags = ?, notes = ?
+    SET name = ?, item_ids = ?, slots = ?, tags = ?, notes = ?
     WHERE id = ?
   `),
   deleteOutfit: db.prepare('DELETE FROM outfits WHERE id = ?')
@@ -260,11 +264,33 @@ app.use(
   })
 );
 
+// Compute content hashes for frontend assets so browsers immediately bust stale caches on rebuilds
+const PUBLIC_DIR = path.join(__dirname, 'public');
+function fileHash8(filePath) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').slice(0, 8);
+  } catch {
+    return Date.now().toString(36);
+  }
+}
+
+const STYLES_HASH = fileHash8(path.join(PUBLIC_DIR, 'styles.css'));
+const APP_JS_HASH = fileHash8(path.join(PUBLIC_DIR, 'app.js'));
+const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
+  .replace('/styles.css', `/styles.css?v=${STYLES_HASH}`)
+  .replace('/app.js', `/app.js?v=${APP_JS_HASH}`);
+
+app.get(['/', '/index.html'], (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type('html').send(INDEX_HTML);
+});
+
 // Serve static frontend assets with sensible cache headers
 app.use(
-  express.static(path.join(__dirname, 'public'), {
+  express.static(PUBLIC_DIR, {
     dotfiles: 'deny',
     etag: true,
+    index: false,
     setHeaders(res, filePath) {
       if (filePath.endsWith('.html') || filePath.endsWith('.css') || filePath.endsWith('.js')) {
         res.setHeader('Cache-Control', 'no-cache');
@@ -344,7 +370,7 @@ function parseTags(raw) {
 }
 
 function parseItemIds(raw) {
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 20) return null;
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) return null;
   const ids = [];
   for (const entry of raw) {
     const id = parsePositiveId(entry);
@@ -352,6 +378,115 @@ function parseItemIds(raw) {
     if (!ids.includes(id)) ids.push(id);
   }
   return ids.length ? ids : null;
+}
+
+function parseOptionalSlotId(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const id = parsePositiveId(raw);
+  return id || undefined;
+}
+
+function parseOutfitSlots(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+
+  const shoes = parseOptionalSlotId(raw.shoes);
+  const bottom = parseOptionalSlotId(raw.bottom);
+  const top = parseOptionalSlotId(raw.top);
+  const overshirt = parseOptionalSlotId(raw.overshirt);
+  const outerwear = parseOptionalSlotId(raw.outerwear);
+
+  if (
+    shoes === undefined ||
+    bottom === undefined ||
+    top === undefined ||
+    overshirt === undefined ||
+    outerwear === undefined
+  ) {
+    return undefined;
+  }
+
+  let rawAccessories = raw.accessory_ids;
+  if (rawAccessories === undefined && raw.accessory_id !== undefined) {
+    rawAccessories = raw.accessory_id ? [raw.accessory_id] : [];
+  }
+  if (rawAccessories === undefined || rawAccessories === null) {
+    rawAccessories = [];
+  }
+  if (!Array.isArray(rawAccessories) || rawAccessories.length > 50) {
+    return undefined;
+  }
+
+  const accessory_ids = [];
+  for (const entry of rawAccessories) {
+    if (entry === null || entry === undefined || entry === '') continue;
+    const id = parsePositiveId(entry);
+    if (!id) return undefined;
+    if (!accessory_ids.includes(id)) accessory_ids.push(id);
+  }
+
+  // Avoid placing the exact same item in multiple torso layers
+  const cleanOvershirt = (overshirt && overshirt !== top && overshirt !== outerwear) ? overshirt : null;
+  const cleanOuterwear = (outerwear && outerwear !== top) ? outerwear : null;
+
+  return {
+    shoes,
+    bottom,
+    top,
+    overshirt: cleanOvershirt,
+    outerwear: cleanOuterwear,
+    accessory_ids
+  };
+}
+
+function flattenSlotsToItemIds(slots) {
+  const ids = [];
+  const pushUnique = (id) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  pushUnique(slots.shoes);
+  pushUnique(slots.bottom);
+  pushUnique(slots.top);
+  pushUnique(slots.overshirt);
+  pushUnique(slots.outerwear);
+  for (const id of slots.accessory_ids || []) {
+    pushUnique(id);
+  }
+  return ids;
+}
+
+function deriveSlotsFromItemIds(itemIds, itemsMap) {
+  const slots = {
+    shoes: null,
+    bottom: null,
+    top: null,
+    overshirt: null,
+    outerwear: null,
+    accessory_ids: []
+  };
+
+  for (const id of itemIds || []) {
+    const item = itemsMap ? itemsMap.get(id) : null;
+    if (!item) continue;
+    if (item.category === 'shoes' && !slots.shoes) {
+      slots.shoes = id;
+    } else if (item.category === 'bottom' && !slots.bottom) {
+      slots.bottom = id;
+    } else if (item.category === 'top') {
+      if (!slots.top) slots.top = id;
+      else if (!slots.overshirt && slots.top !== id) slots.overshirt = id;
+    } else if (item.category === 'outerwear') {
+      if (!slots.outerwear) {
+        slots.outerwear = id;
+      } else if (!slots.overshirt && slots.outerwear !== id) {
+        slots.overshirt = slots.outerwear;
+        slots.outerwear = id;
+      }
+    } else if (item.category === 'accessory') {
+      if (!slots.accessory_ids.includes(id)) slots.accessory_ids.push(id);
+    }
+  }
+  return slots;
 }
 
 function validateWarpPoints(raw) {
@@ -522,12 +657,30 @@ const parseItem = (row) => ({
   split_config: row.split_config ? safeJsonParse(row.split_config, null) : null
 });
 
-const parseOutfit = (row) => ({
-  ...row,
-  item_ids: safeJsonParse(row.item_ids, []),
-  seasons: safeJsonParse(row.seasons, []),
-  tags: safeJsonParse(row.tags, [])
-});
+function getItemsMap() {
+  const map = new Map();
+  for (const row of stmts.listItems.all()) {
+    map.set(row.id, row);
+  }
+  return map;
+}
+
+const parseOutfit = (row, itemsMap = null) => {
+  const rawItemIds = safeJsonParse(row.item_ids, []);
+  const itemIds = Array.isArray(rawItemIds) ? rawItemIds : [];
+  const parsedSlots = row.slots ? parseOutfitSlots(safeJsonParse(row.slots, null)) : null;
+  const slots = parsedSlots || deriveSlotsFromItemIds(itemIds, itemsMap || getItemsMap());
+  const normalizedItemIds = parsedSlots ? flattenSlotsToItemIds(slots) : itemIds;
+
+  return {
+    ...row,
+    item_ids: normalizedItemIds,
+    slots,
+    accessory_ids: slots.accessory_ids,
+    seasons: safeJsonParse(row.seasons, []),
+    tags: safeJsonParse(row.tags, [])
+  };
+};
 
 // Lightweight healthcheck endpoint (avoids scanning & parsing the full database)
 app.get('/healthz', (req, res) => {
@@ -538,7 +691,8 @@ app.get('/healthz', (req, res) => {
 app.get('/api/state', (req, res) => {
   const avatarRow = stmts.getAvatar.get();
   const items = stmts.listItems.all().map(parseItem);
-  const outfits = stmts.listOutfits.all().map(parseOutfit);
+  const itemsMap = new Map(items.map(i => [i.id, i]));
+  const outfits = stmts.listOutfits.all().map(row => parseOutfit(row, itemsMap));
   res.json({
     avatar: avatarRow ? avatarRow.value : null,
     items,
@@ -739,14 +893,30 @@ app.delete('/api/items/:id', async (req, res, next) => {
   }
 });
 
+function resolveOutfitItemsAndSlots(body) {
+  const rawSlots = body.slots;
+  if (rawSlots !== undefined && rawSlots !== null) {
+    const slots = parseOutfitSlots(rawSlots);
+    if (!slots) return null;
+    const item_ids = flattenSlotsToItemIds(slots);
+    if (!item_ids.length) return null;
+    return { slots, item_ids };
+  }
+
+  const item_ids = parseItemIds(body.item_ids);
+  if (!item_ids) return null;
+  const slots = deriveSlotsFromItemIds(item_ids, getItemsMap());
+  return { slots, item_ids };
+}
+
 app.post('/api/outfits', (req, res) => {
   const name = sanitizeString(req.body.name, 100);
-  const item_ids = parseItemIds(req.body.item_ids);
+  const resolved = resolveOutfitItemsAndSlots(req.body || {});
   const seasons = parseSeasons(req.body.seasons ?? []);
   const tags = parseTags(req.body.tags);
   const notes = sanitizeString(req.body.notes, 300, '');
 
-  if (!name || !item_ids) {
+  if (!name || !resolved) {
     return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
   }
   if (seasons === null || tags === null || notes === null) {
@@ -755,7 +925,8 @@ app.post('/api/outfits', (req, res) => {
 
   const info = stmts.insertOutfit.run(
     name,
-    JSON.stringify(item_ids),
+    JSON.stringify(resolved.item_ids),
+    JSON.stringify(resolved.slots),
     JSON.stringify(seasons),
     JSON.stringify(tags),
     notes
@@ -770,11 +941,11 @@ app.put('/api/outfits/:id', (req, res) => {
   if (!id) return res.status(400).json({ error: 'Invalid outfit ID' });
 
   const name = sanitizeString(req.body.name, 100);
-  const item_ids = parseItemIds(req.body.item_ids);
+  const resolved = resolveOutfitItemsAndSlots(req.body || {});
   const tags = parseTags(req.body.tags);
   const notes = sanitizeString(req.body.notes, 300, '');
 
-  if (!name || !item_ids) {
+  if (!name || !resolved) {
     return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
   }
   if (tags === null || notes === null) {
@@ -783,7 +954,8 @@ app.put('/api/outfits/:id', (req, res) => {
 
   const result = stmts.updateOutfit.run(
     name,
-    JSON.stringify(item_ids),
+    JSON.stringify(resolved.item_ids),
+    JSON.stringify(resolved.slots),
     JSON.stringify(tags),
     notes,
     id
