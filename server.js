@@ -688,27 +688,55 @@ app.get('/healthz', (req, res) => {
   res.status(204).end();
 });
 
+const AVATAR_VARIANT_KEYS = {
+  base: 'avatar_path',
+  top_mannequin: 'avatar_top_mannequin',
+  bottom_mannequin: 'avatar_bottom_mannequin',
+  full_mannequin: 'avatar_full_mannequin'
+};
+
+function getAvatarsState() {
+  const getVal = (key) => {
+    const row = stmts.getSetting.get(key);
+    return row && row.value ? row.value : null;
+  };
+  return {
+    base: getVal(AVATAR_VARIANT_KEYS.base),
+    top_mannequin: getVal(AVATAR_VARIANT_KEYS.top_mannequin),
+    bottom_mannequin: getVal(AVATAR_VARIANT_KEYS.bottom_mannequin),
+    full_mannequin: getVal(AVATAR_VARIANT_KEYS.full_mannequin)
+  };
+}
+
 app.get('/api/state', (req, res) => {
-  const avatarRow = stmts.getAvatar.get();
+  const avatars = getAvatarsState();
   const items = stmts.listItems.all().map(parseItem);
   const itemsMap = new Map(items.map(i => [i.id, i]));
   const outfits = stmts.listOutfits.all().map(row => parseOutfit(row, itemsMap));
   res.json({
-    avatar: avatarRow ? avatarRow.value : null,
+    avatar: avatars.base,
+    avatars,
     items,
     outfits
   });
 });
 
-app.post('/api/avatar', upload.single('image'), async (req, res, next) => {
+async function handleAvatarUpload(req, res, next) {
   try {
     if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
 
-    const old = stmts.getAvatar.get();
-    const { imagePath } = await processAndSaveImage(req.file.buffer, 'avatar', { makeThumb: false });
+    const rawVariant = req.params.variant || req.body?.variant || req.query?.variant || 'base';
+    const variant = String(rawVariant).trim();
+    const settingKey = AVATAR_VARIANT_KEYS[variant];
+    if (!settingKey) {
+      return res.status(400).json({ error: 'Invalid avatar variant' });
+    }
+
+    const old = stmts.getSetting.get(settingKey);
+    const { imagePath } = await processAndSaveImage(req.file.buffer, `avatar-${variant}`, { makeThumb: false });
 
     try {
-      stmts.upsertAvatar.run(imagePath);
+      stmts.upsertSetting.run(settingKey, imagePath);
     } catch (dbErr) {
       await safeUnlinkUpload(imagePath);
       throw dbErr;
@@ -718,7 +746,36 @@ app.post('/api/avatar', upload.single('image'), async (req, res, next) => {
       await safeUnlinkUpload(old.value);
     }
 
-    res.json({ avatar: imagePath });
+    const avatars = getAvatarsState();
+    res.json({ variant, url: imagePath, avatar: avatars.base, avatars });
+  } catch (err) {
+    next(err);
+  }
+}
+
+app.post('/api/avatar', upload.single('image'), handleAvatarUpload);
+app.post('/api/avatar/:variant', upload.single('image'), handleAvatarUpload);
+
+app.delete('/api/avatar/:variant', async (req, res, next) => {
+  try {
+    const variant = String(req.params.variant || '').trim();
+    if (variant === 'base') {
+      return res.status(400).json({ error: 'Base avatar cannot be cleared; upload a replacement instead' });
+    }
+    const settingKey = AVATAR_VARIANT_KEYS[variant];
+    if (!settingKey) {
+      return res.status(400).json({ error: 'Invalid avatar variant' });
+    }
+
+    const old = stmts.getSetting.get(settingKey);
+    stmts.deleteSetting.run(settingKey);
+
+    if (old && old.value) {
+      await safeUnlinkUpload(old.value);
+    }
+
+    const avatars = getAvatarsState();
+    res.json({ variant, deleted: true, avatar: avatars.base, avatars });
   } catch (err) {
     next(err);
   }
