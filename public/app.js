@@ -1963,11 +1963,166 @@
     btn.onclick = () => setActiveTab(btn.dataset.tab);
   });
 
-  // Settings modal listeners
-  $('openSettingsBtn').onclick = () => $('settingsModal').classList.remove('hidden');
+  // Weather state & helpers
+  const WEATHER_REFRESH_MS = 30 * 60 * 1000;
+  let weatherState = null;
+  let selectedWeatherUnit = 'fahrenheit';
+
+  function getWmoWeatherIcon(code) {
+    const c = Number(code);
+    if (c === 0) return '☀️';
+    if (c === 1 || c === 2) return '🌤️';
+    if (c === 3) return '☁️';
+    if (c === 45 || c === 48) return '🌫️';
+    if ((c >= 51 && c <= 57)) return '🌦️';
+    if ((c >= 61 && c <= 67) || (c >= 80 && c <= 82)) return '🌧️';
+    if ((c >= 71 && c <= 77) || c === 85 || c === 86) return '❄️';
+    if (c === 95 || c === 96 || c === 99) return '⛈️';
+    return '🌤️';
+  }
+
+  function renderWeatherUnitButtons() {
+    const isF = selectedWeatherUnit !== 'celsius';
+    $('weatherUnitFBtn').className = `px-2 py-0.5 rounded-md transition ${
+      isF ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'
+    }`;
+    $('weatherUnitCBtn').className = `px-2 py-0.5 rounded-md transition ${
+      !isF ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'
+    }`;
+  }
+
+  function setWeatherStatus(message, isError = false) {
+    const el = $('weatherStatus');
+    if (!message) {
+      el.textContent = '';
+      el.classList.add('hidden');
+      return;
+    }
+    el.textContent = message;
+    el.className = `text-[11px] leading-snug ${isError ? 'text-berry font-medium' : 'text-taupe'}`;
+  }
+
+  function syncWeatherSettingsForm() {
+    const loc = weatherState && weatherState.configured ? weatherState.location : null;
+    selectedWeatherUnit = (loc && loc.unit === 'celsius') ? 'celsius' : 'fahrenheit';
+    renderWeatherUnitButtons();
+    $('weatherLocationInput').value = loc ? (loc.query || loc.display_name || '') : '';
+    $('clearWeatherBtn').classList.toggle('hidden', !loc);
+    if (loc && loc.display_name) {
+      setWeatherStatus(`Saved: ${loc.display_name}`, false);
+    } else {
+      setWeatherStatus('', false);
+    }
+  }
+
+  function renderWeatherBar(data) {
+    const pill = $('weatherPill');
+    if (!data || !data.configured || !data.available || !data.current || !data.daily) {
+      pill.classList.add('hidden');
+      pill.classList.remove('inline-flex');
+      return;
+    }
+
+    $('weatherIcon').textContent = getWmoWeatherIcon(data.current.weather_code);
+    $('weatherCurrentTemp').textContent = `${Math.round(data.current.temperature)}°`;
+    $('weatherHighLow').textContent = `H ${Math.round(data.daily.high)}° / L ${Math.round(data.daily.low)}°`;
+
+    const precip = Number(data.daily.precipitation_probability_max || 0);
+    const precipWrap = $('weatherPrecipWrap');
+    if (precip >= 20) {
+      $('weatherPrecip').textContent = `💧 ${Math.round(precip)}%`;
+      precipWrap.classList.remove('hidden');
+      precipWrap.classList.add('inline-flex');
+    } else {
+      precipWrap.classList.add('hidden');
+      precipWrap.classList.remove('inline-flex');
+    }
+
+    const label = data.location && data.location.display_name
+      ? `${data.location.display_name} — Click to update weather`
+      : 'Weather settings';
+    pill.title = label;
+    pill.classList.remove('hidden');
+    pill.classList.add('inline-flex');
+  }
+
+  async function loadWeather() {
+    try {
+      weatherState = await apiFetch('/api/weather');
+      renderWeatherBar(weatherState);
+      if (!$('settingsModal').classList.contains('hidden')) {
+        syncWeatherSettingsForm();
+      }
+    } catch {
+      renderWeatherBar(null);
+    }
+  }
+
+  function openSettingsModal() {
+    syncWeatherSettingsForm();
+    $('settingsModal').classList.remove('hidden');
+  }
+
+  // Settings modal & weather listeners
+  $('openSettingsBtn').onclick = openSettingsModal;
+  $('weatherPill').onclick = openSettingsModal;
   $('closeSettingsModalBtn').onclick = () => $('settingsModal').classList.add('hidden');
   $('settingsModal').onclick = (e) => {
     if (e.target === $('settingsModal')) $('settingsModal').classList.add('hidden');
+  };
+
+  $('weatherUnitFBtn').onclick = () => {
+    selectedWeatherUnit = 'fahrenheit';
+    renderWeatherUnitButtons();
+  };
+  $('weatherUnitCBtn').onclick = () => {
+    selectedWeatherUnit = 'celsius';
+    renderWeatherUnitButtons();
+  };
+
+  $('weatherForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const query = $('weatherLocationInput').value.trim();
+    if (!query) {
+      setWeatherStatus('Enter an address, city, or ZIP code.', true);
+      return;
+    }
+
+    const saveBtn = $('saveWeatherBtn');
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving...';
+    setWeatherStatus('Looking up location...', false);
+
+    try {
+      const data = await apiFetch('/api/weather/location', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, unit: selectedWeatherUnit })
+      });
+      weatherState = data;
+      renderWeatherBar(data);
+      syncWeatherSettingsForm();
+    } catch (err) {
+      setWeatherStatus(err.message || 'Could not find that location.', true);
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save';
+    }
+  };
+
+  $('clearWeatherBtn').onclick = async () => {
+    const clearBtn = $('clearWeatherBtn');
+    clearBtn.disabled = true;
+    try {
+      await apiFetch('/api/weather/location', { method: 'DELETE' });
+      weatherState = { configured: false };
+      renderWeatherBar(weatherState);
+      syncWeatherSettingsForm();
+    } catch (err) {
+      setWeatherStatus(err.message || 'Failed to clear location.', true);
+    } finally {
+      clearBtn.disabled = false;
+    }
   };
 
   // Collapsible drawer listeners
@@ -2370,4 +2525,6 @@
 
   initHeaderGreeting();
   loadState();
+  loadWeather();
+  setInterval(loadWeather, WEATHER_REFRESH_MS);
 })();
