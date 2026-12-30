@@ -11,6 +11,109 @@
 
   const DEFAULT_OUTFIT_TAGS = ['Work', 'Casual', 'Comfy', 'Cute', 'Date Night'];
 
+  const HEADER_AFFIRMATIONS = [
+    'Hello Sunshine',
+    'Looking good today',
+    "You've got this",
+    'Ready to shine',
+    'Main character energy',
+    'Effortlessly iconic',
+    'Dressed to delight',
+    'Good vibes only',
+    'Today is yours',
+    'Simply radiant',
+    'Pure magic today',
+    'Feeling fabulous',
+    'Style icon alert',
+    'Own the room',
+    'Bright and bold',
+    'You look amazing',
+    'Confidence looks good',
+    'Best dressed energy',
+    'Shine on today',
+    'Hello gorgeous',
+    'Unstoppable today',
+    'Chic as ever',
+    'Golden hour vibes',
+    'So effortlessly cool',
+    'Bring the sparkle',
+    'Dress for joy',
+    'Feeling unstoppable',
+    'Glow getter',
+    'Head turner today',
+    'Make it iconic',
+    'Cute and cozy',
+    'Radiant as always',
+    'Stepping out strong',
+    'Fresh fit energy',
+    'You nailed it',
+    'Sparkle a little',
+    'Good day ahead',
+    'Bold and brilliant',
+    'Effortless charm',
+    'Keep glowing',
+    'Always in style',
+    'Sweetest vibes',
+    'Ready for anything',
+    'Pure confidence',
+    'Smiling looks great',
+    'Totally thriving',
+    'Hello lovely',
+    'Dress the mood',
+    'You do you',
+    'Classic perfection',
+    'Simply stunning',
+    'Joy looks good',
+    'Walk with pride',
+    'Stay golden',
+    'Star of today',
+    'Born to stand out',
+    'Cozy and confident',
+    'Looking sharp',
+    'Slay the day',
+    'Warmth and grace',
+    'So put together',
+    'Magic in motion',
+    'Light up today',
+    'Happy looks good',
+    'Trendsetter energy',
+    'Feeling inspired',
+    'Ready to roll',
+    'Absolutely glowing',
+    'Chic and cheerful',
+    'Today feels lucky',
+    'Kind and stylish',
+    'Flawless vibes',
+    'Sunshine state',
+    'Dressed with love',
+    'Dream big today',
+    'Effortlessly you',
+    'Top tier style',
+    'Grace and grit',
+    'Brighten the room',
+    'So much charm',
+    'Keep shining bright',
+    'Lovely as ever',
+    'Style on point',
+    'Vibe check passed',
+    'Ready to dazzle',
+    'Joyful and bold',
+    'Feeling brand new',
+    'Timeless energy',
+    'Hello superstar',
+    'Good things coming',
+    'Naturally radiant',
+    'Peak cozy chic',
+    'Make today count',
+    'Simply the best',
+    'Wearing it well',
+    'Fearless and fun',
+    'Glow all day',
+    'Polished and proud',
+    'Here comes trouble',
+    'Best day yet'
+  ];
+
   const CTRL_SIZE = 6;
   const RENDER_DIVS = 16;
   const RENDER_DIVS_DRAG = 8;
@@ -2220,5 +2323,51 @@
     }
   };
 
+  function initHeaderGreeting() {
+    const el = $('headerGreeting');
+    if (!el || !HEADER_AFFIRMATIONS.length) return;
+
+    const STORAGE_KEY = 'closet_affirmation_deck_v1';
+    const shuffleIndices = (len, avoidFirst) => {
+      const arr = Array.from({ length: len }, (_, i) => i);
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+      }
+      if (len > 1 && arr[0] === avoidFirst) {
+        arr[0] = arr[len - 1];
+        arr[len - 1] = avoidFirst;
+      }
+      return arr;
+    };
+
+    let chosenIdx = Math.floor(Math.random() * HEADER_AFFIRMATIONS.length);
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      let deck = raw ? JSON.parse(raw) : null;
+      const valid = deck
+        && Array.isArray(deck.order)
+        && deck.order.length === HEADER_AFFIRMATIONS.length
+        && Number.isInteger(deck.pos)
+        && deck.pos >= 0;
+
+      if (!valid || deck.pos >= deck.order.length) {
+        const lastIdx = valid ? deck.order[deck.order.length - 1] : -1;
+        deck = { order: shuffleIndices(HEADER_AFFIRMATIONS.length, lastIdx), pos: 0 };
+      }
+
+      chosenIdx = deck.order[deck.pos];
+      deck.pos += 1;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(deck));
+    } catch {
+      // Fallback to random pick if localStorage is unavailable
+    }
+
+    el.textContent = HEADER_AFFIRMATIONS[chosenIdx] || HEADER_AFFIRMATIONS[0];
+  }
+
+  initHeaderGreeting();
   loadState();
 })();
