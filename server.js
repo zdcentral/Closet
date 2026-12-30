@@ -266,10 +266,8 @@ app.use(
     dotfiles: 'deny',
     etag: true,
     setHeaders(res, filePath) {
-      if (filePath.endsWith('.html')) {
+      if (filePath.endsWith('.html') || filePath.endsWith('.css') || filePath.endsWith('.js')) {
         res.setHeader('Cache-Control', 'no-cache');
-      } else if (filePath.endsWith('.css') || filePath.endsWith('.js')) {
-        res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
       }
     }
   })
@@ -807,7 +805,7 @@ app.delete('/api/outfits/:id', (req, res) => {
 // Weather configuration, geocoding, and 30-minute cached Open-Meteo forecast
 const WEATHER_SETTING_KEY = 'weather_location';
 const WEATHER_CACHE_TTL_MS = 30 * 60 * 1000;
-const WEATHER_FETCH_TIMEOUT_MS = 8000;
+const WEATHER_FETCH_TIMEOUT_MS = 12000;
 const ALLOWED_TEMP_UNITS = new Set(['fahrenheit', 'celsius']);
 
 const US_STATE_ABBR = {
@@ -961,11 +959,12 @@ async function fetchForecastForConfig(config) {
     signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS)
   });
 
-  if (!res.ok) {
-    throw new Error(`Open-Meteo returned HTTP ${res.status}`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || (data && data.error)) {
+    const reason = data && data.reason ? data.reason : `Open-Meteo returned HTTP ${res.status}`;
+    throw new Error(reason);
   }
 
-  const data = await res.json();
   const currentTemp = Number(data?.current?.temperature_2m);
   const currentCode = Number(data?.current?.weather_code);
   const highTemp = Number(data?.daily?.temperature_2m_max?.[0]);
@@ -1034,7 +1033,8 @@ app.get('/api/weather', async (req, res) => {
     return res.json({
       configured: true,
       available: false,
-      location: config
+      location: config,
+      error: err.message
     });
   }
 });
@@ -1048,7 +1048,9 @@ app.post('/api/weather/location', async (req, res, next) => {
       return res.status(400).json({ error: 'Unit must be fahrenheit or celsius' });
     }
 
-    const query = sanitizeString(body.query, 200);
+    const query = body.query === undefined && existing
+      ? existing.query
+      : sanitizeString(body.query, 200);
     if (!query) {
       return res.status(400).json({ error: 'Please enter an address, city, or ZIP code' });
     }
@@ -1091,7 +1093,8 @@ app.post('/api/weather/location', async (req, res, next) => {
       return res.json({
         configured: true,
         available: false,
-        location: config
+        location: config,
+        error: err.message
       });
     }
   } catch (err) {
