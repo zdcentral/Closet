@@ -342,38 +342,39 @@
 
   <!-- Settings Modal (Change Avatar + Weather) -->
   <div id="settingsModal" class="hidden fixed inset-0 bg-espresso/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-    <div class="bg-ivory border border-sand rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4">
+    <div class="bg-ivory border border-sand rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="font-serif text-xl font-semibold text-espresso">Settings</h3>
         <button type="button" id="closeSettingsModalBtn" class="text-taupe hover:text-berry text-lg">✕</button>
       </div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
-        <div class="bg-cream border border-sand rounded-xl p-4 space-y-3">
-          <div class="text-sm font-semibold text-espresso">Base Avatar</div>
-          <label class="block text-center cursor-pointer bg-ivory hover:bg-berrySoft text-berry border border-berryEdge text-xs font-medium px-4 py-2 rounded-xl transition">
-            🧍 Upload New Avatar
-            <input id="avatarInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="hidden" />
-          </label>
-        </div>
 
-        <div class="bg-cream border border-sand rounded-xl p-4 space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <div class="text-sm font-semibold text-espresso">Weather</div>
-            <div class="inline-flex bg-linen p-0.5 rounded-lg border border-sand text-[11px] font-medium" role="group" aria-label="Temperature unit">
-              <button type="button" id="weatherUnitFBtn" class="px-2 py-0.5 rounded-md transition">°F</button>
-              <button type="button" id="weatherUnitCBtn" class="px-2 py-0.5 rounded-md transition">°C</button>
-            </div>
+      <!-- Change Avatar (4-State Dynamic Switcher) -->
+      <div class="bg-cream border border-sand rounded-xl p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-sm font-semibold text-espresso">Change Avatar</div>
+          <span class="text-[11px] text-taupe">Auto-switches by equipped layers</span>
+        </div>
+        <div id="avatarVariantGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5"></div>
+      </div>
+
+      <!-- Weather -->
+      <div class="bg-cream border border-sand rounded-xl p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-sm font-semibold text-espresso">Weather</div>
+          <div class="inline-flex bg-linen p-0.5 rounded-lg border border-sand text-[11px] font-medium" role="group" aria-label="Temperature unit">
+            <button type="button" id="weatherUnitFBtn" class="px-2 py-0.5 rounded-md transition">°F</button>
+            <button type="button" id="weatherUnitCBtn" class="px-2 py-0.5 rounded-md transition">°C</button>
           </div>
-          <button type="button" id="openWeatherLocationBtn" class="w-full text-center bg-ivory hover:bg-berrySoft text-berry border border-berryEdge text-xs font-medium px-4 py-2 rounded-xl transition">
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" id="openWeatherLocationBtn" class="flex-1 text-center bg-ivory hover:bg-berrySoft text-berry border border-berryEdge text-xs font-medium px-3 py-2 rounded-xl transition">
             📍 Update Location
           </button>
-          <div class="flex items-center justify-between gap-2 min-h-[1rem]">
-            <div id="weatherSummaryText" class="text-[11px] text-taupe truncate">No location set</div>
-            <button type="button" id="clearWeatherBtn" class="hidden text-[11px] font-medium text-taupe hover:text-berry hover:underline shrink-0">
-              Clear
-            </button>
-          </div>
+          <button type="button" id="clearWeatherBtn" class="hidden text-xs font-medium text-taupe hover:text-berry bg-ivory hover:bg-berrySoft border border-sand hover:border-berryEdge px-3 py-2 rounded-xl transition shrink-0">
+            Clear
+          </button>
         </div>
+        <div id="weatherSummaryText" class="text-[11px] text-taupe truncate">No location set</div>
       </div>
     </div>
   </div>

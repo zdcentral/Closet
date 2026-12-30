@@ -153,7 +153,18 @@
     };
   }
 
-  let state = { avatar: null, items: [], outfits: [] };
+  const AVATAR_VARIANTS = [
+    { id: 'base',             label: 'Base (Undergarments)', desc: 'Default / Fallback', clearable: false },
+    { id: 'top_mannequin',    label: 'Top Mannequin',        desc: 'Used when wearing a top or outerwear', clearable: true },
+    { id: 'bottom_mannequin', label: 'Bottom Mannequin',     desc: 'Used when wearing bottoms', clearable: true },
+    { id: 'full_mannequin',   label: 'Full Mannequin',       desc: 'Used when wearing top + bottom or a dress', clearable: true }
+  ];
+
+  function emptyAvatars() {
+    return { base: null, top_mannequin: null, bottom_mannequin: null, full_mannequin: null };
+  }
+
+  let state = { avatar: null, avatars: emptyAvatars(), items: [], outfits: [] };
   const itemsById = new Map();
   let equipped = emptyEquipped();
   let modalOutfitSlots = emptyEquipped();
@@ -585,12 +596,66 @@
     return resampled;
   }
 
+  function normalizeAvatarsState(data) {
+    const raw = (data && data.avatars && typeof data.avatars === 'object') ? data.avatars : {};
+    const base = raw.base || (data && data.avatar) || null;
+    return {
+      base,
+      top_mannequin: raw.top_mannequin || null,
+      bottom_mannequin: raw.bottom_mannequin || null,
+      full_mannequin: raw.full_mannequin || null
+    };
+  }
+
+  function isAvatarSrc(src) {
+    if (!src) return false;
+    const av = state.avatars || {};
+    return src === av.base || src === av.top_mannequin || src === av.bottom_mannequin || src === av.full_mannequin || src === state.avatar;
+  }
+
+  function preloadAvatarImages() {
+    const av = state.avatars || {};
+    Object.values(av).forEach(url => {
+      if (url) getImage(url);
+    });
+  }
+
+  function getTargetAvatarVariant() {
+    const isDressItem = (id) => {
+      const item = getItemById(id);
+      if (!item) return false;
+      const cat = String(item.category || '').toLowerCase();
+      return cat === 'dress' || cat === 'one_piece' || cat === 'one-piece';
+    };
+
+    const hasDress = Boolean(
+      isDressItem(equipped.top) ||
+      isDressItem(equipped.overshirt) ||
+      isDressItem(equipped.outerwear) ||
+      isDressItem(equipped.bottom)
+    );
+
+    const hasTop = Boolean(equipped.top || equipped.overshirt || equipped.outerwear || hasDress);
+    const hasBottom = Boolean(equipped.bottom || hasDress);
+
+    if (hasTop && hasBottom) return 'full_mannequin';
+    if (hasTop) return 'top_mannequin';
+    if (hasBottom) return 'bottom_mannequin';
+    return 'base';
+  }
+
+  function getActiveAvatarSrc() {
+    const av = state.avatars || {};
+    const target = getTargetAvatarVariant();
+    return av[target] || av.base || state.avatar || null;
+  }
+
   function getImage(src) {
     if (imageCache.has(src)) return imageCache.get(src);
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
-      scheduleStageRender({ avatar: src === state.avatar, clothing: true, overlay: fitMode });
+      scheduleStageRender({ avatar: isAvatarSrc(src), clothing: true, overlay: fitMode });
     };
     img.src = src;
     imageCache.set(src, img);
@@ -721,7 +786,11 @@
 
   async function loadState() {
     try {
-      state = await apiFetch('/api/state');
+      const data = await apiFetch('/api/state');
+      state = data;
+      state.avatars = normalizeAvatarsState(data);
+      state.avatar = state.avatars.base;
+      preloadAvatarImages();
       rebuildItemIndex();
       updateTabVisibility(activeTab);
       renderAll();
@@ -809,7 +878,8 @@
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    if (!state.avatar) {
+    const avatarSrc = getActiveAvatarSrc();
+    if (!avatarSrc) {
       canvas.classList.add('hidden');
       $('avatarGhostImg').classList.add('hidden');
       $('avatarPlaceholder').classList.remove('hidden');
@@ -820,12 +890,12 @@
     $('avatarPlaceholder').classList.add('hidden');
 
     const ghostImg = $('avatarGhostImg');
-    if (ghostImg.getAttribute('src') !== state.avatar) {
-      ghostImg.setAttribute('src', state.avatar);
+    if (ghostImg.getAttribute('src') !== avatarSrc) {
+      ghostImg.setAttribute('src', avatarSrc);
     }
     ghostImg.classList.toggle('hidden', !(fitMode && fitSubMode === 'erase'));
 
-    const img = getImage(state.avatar);
+    const img = getImage(avatarSrc);
     if (!img.complete || img.naturalWidth === 0) return;
 
     const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
@@ -2474,7 +2544,89 @@
     }
   }
 
+  function renderAvatarSettingsGrid() {
+    const grid = $('avatarVariantGrid');
+    if (!grid) return;
+    const frag = document.createDocumentFragment();
+    const av = state.avatars || emptyAvatars();
+
+    AVATAR_VARIANTS.forEach(v => {
+      const currentUrl = av[v.id] || null;
+      const safeUrl = currentUrl ? safeUploadUrl(currentUrl) : '';
+      const card = document.createElement('div');
+      card.className = 'bg-ivory border border-sand rounded-xl p-2.5 flex items-center gap-2.5';
+      card.innerHTML = `
+        <div class="w-11 h-14 rounded-lg stage-bg border border-sand/80 flex items-center justify-center shrink-0 overflow-hidden p-1 text-center">
+          ${safeUrl
+            ? `<img src="${safeUrl}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
+            : `<span class="text-[9px] leading-tight text-taupe/75 font-medium px-0.5">${v.id === 'base' ? 'Not set' : 'Uses Base'}</span>`}
+        </div>
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="text-xs font-semibold text-espresso truncate">${escapeHtml(v.label)}</div>
+          <div class="text-[10px] text-taupe leading-tight">${escapeHtml(v.desc)}</div>
+          <div class="flex items-center gap-1.5 pt-0.5">
+            <label class="cursor-pointer bg-cream hover:bg-berrySoft text-berry border border-berryEdge text-[11px] font-medium px-2.5 py-0.5 rounded-lg transition">
+              ${currentUrl ? 'Replace' : 'Upload'}
+              <input type="file" data-avatar-variant="${escapeHtml(v.id)}" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="avatar-variant-input hidden" />
+            </label>
+            ${v.clearable && currentUrl
+              ? `<button type="button" data-clear-variant="${escapeHtml(v.id)}" class="clear-avatar-variant-btn text-[11px] font-medium text-taupe hover:text-berry px-1.5 py-0.5 rounded-lg hover:bg-berrySoft/60 transition">Clear</button>`
+              : ''}
+          </div>
+        </div>
+      `;
+      frag.appendChild(card);
+    });
+
+    grid.replaceChildren(frag);
+
+    grid.querySelectorAll('.avatar-variant-input').forEach(input => {
+      input.onchange = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const variant = e.target.dataset.avatarVariant;
+        const fd = new FormData();
+        fd.append('image', file);
+        try {
+          const oldUrl = state.avatars[variant];
+          const data = await apiFetch(`/api/avatar/${encodeURIComponent(variant)}`, { method: 'POST', body: fd });
+          if (oldUrl && oldUrl !== data.url) imageCache.delete(oldUrl);
+          state.avatars = normalizeAvatarsState(data);
+          state.avatar = state.avatars.base;
+          preloadAvatarImages();
+          renderAvatarSettingsGrid();
+          renderStage();
+        } catch (err) {
+          alert(err.message);
+        } finally {
+          e.target.value = '';
+        }
+      };
+    });
+
+    grid.querySelectorAll('.clear-avatar-variant-btn').forEach(btn => {
+      btn.onclick = async () => {
+        const variant = btn.dataset.clearVariant;
+        btn.disabled = true;
+        try {
+          const oldUrl = state.avatars[variant];
+          const data = await apiFetch(`/api/avatar/${encodeURIComponent(variant)}`, { method: 'DELETE' });
+          if (oldUrl) imageCache.delete(oldUrl);
+          state.avatars = normalizeAvatarsState(data);
+          state.avatar = state.avatars.base;
+          renderAvatarSettingsGrid();
+          renderStage();
+        } catch (err) {
+          alert(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    });
+  }
+
   function openSettingsModal() {
+    renderAvatarSettingsGrid();
     syncWeatherSettingsForm();
     $('settingsModal').classList.remove('hidden');
   }
@@ -2574,26 +2726,6 @@
     fitBodyOpen = !fitBodyOpen;
     $('fitPanelBody').classList.toggle('hidden', !fitBodyOpen);
     $('fitBodyChevron').textContent = fitBodyOpen ? '▾' : '▸';
-  };
-
-  // Avatar & Action Listeners
-  $('avatarInput').onchange = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const fd = new FormData();
-    fd.append('image', file);
-    try {
-      const oldAvatar = state.avatar;
-      const data = await apiFetch('/api/avatar', { method: 'POST', body: fd });
-      if (oldAvatar && oldAvatar !== data.avatar) imageCache.delete(oldAvatar);
-      state.avatar = data.avatar;
-      $('settingsModal').classList.add('hidden');
-      renderStage();
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      e.target.value = '';
-    }
   };
 
   ['filterSeason', 'filterWarmth'].forEach(id => {
