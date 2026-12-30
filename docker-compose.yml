@@ -3,8 +3,7 @@ services:
     image: ghcr.io/zdcentral/closet:latest
     container_name: my-closet
     ports:
-      # Bound to localhost by default; change to "8067:3000" if intentionally exposing on LAN
-      - "127.0.0.1:8067:3000"
+      - "8067:3000"
     environment:
       NODE_ENV: production
       PORT: "3000"
