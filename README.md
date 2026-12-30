@@ -47,7 +47,9 @@ services:
 To compile a new version locally and push it to GitHub Container Registry (GHCR):
 
 ```bash
+git pull
 docker build --no-cache -t ghcr.io/zdcentral/closet:latest -t ghcr.io/zdcentral/closet:*** .
 docker push ghcr.io/zdcentral/closet:latest
 docker push ghcr.io/zdcentral/closet:***
+docker compose pull
 ```
