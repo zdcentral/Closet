@@ -1,6 +1,7 @@
 name: Publish Closet Image
 
 on:
+  workflow_dispatch:
   release:
     types: [published]
 
