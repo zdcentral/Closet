@@ -356,7 +356,7 @@
           </label>
         </div>
 
-        <form id="weatherForm" class="bg-cream border border-sand rounded-xl p-4 space-y-2.5">
+        <div class="bg-cream border border-sand rounded-xl p-4 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <div class="text-sm font-semibold text-espresso">Weather</div>
             <div class="inline-flex bg-linen p-0.5 rounded-lg border border-sand text-[11px] font-medium" role="group" aria-label="Temperature unit">
@@ -364,19 +364,41 @@
               <button type="button" id="weatherUnitCBtn" class="px-2 py-0.5 rounded-md transition">°C</button>
             </div>
           </div>
-          <input id="weatherLocationInput" type="text" maxlength="200" placeholder="Address, city, or ZIP" class="w-full bg-ivory border border-sand rounded-xl px-3 py-1.5 text-xs text-espresso placeholder:text-taupe/70 focus:outline-none focus:border-berry" />
-          <div class="flex items-center gap-1.5">
-            <button type="submit" id="saveWeatherBtn" class="flex-1 bg-berry hover:bg-berryDark text-ivory text-xs font-medium py-1.5 rounded-xl shadow-sm transition">
-              Save
-            </button>
-            <button type="button" id="clearWeatherBtn" class="hidden text-xs font-medium text-taupe hover:text-berry bg-ivory hover:bg-berrySoft border border-sand hover:border-berryEdge px-2.5 py-1.5 rounded-xl transition">
+          <button type="button" id="openWeatherLocationBtn" class="w-full text-center bg-ivory hover:bg-berrySoft text-berry border border-berryEdge text-xs font-medium px-4 py-2 rounded-xl transition">
+            📍 Update Location
+          </button>
+          <div class="flex items-center justify-between gap-2 min-h-[1rem]">
+            <div id="weatherSummaryText" class="text-[11px] text-taupe truncate">No location set</div>
+            <button type="button" id="clearWeatherBtn" class="hidden text-[11px] font-medium text-taupe hover:text-berry hover:underline shrink-0">
               Clear
             </button>
           </div>
-          <div id="weatherStatus" class="hidden text-[11px] leading-snug"></div>
-        </form>
+        </div>
       </div>
     </div>
+  </div>
+
+  <!-- Update Weather Location Modal -->
+  <div id="weatherLocationModal" class="hidden fixed inset-0 bg-espresso/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <form id="weatherForm" class="bg-ivory border border-sand rounded-2xl max-w-sm w-full p-6 shadow-xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="font-serif text-xl font-semibold text-espresso">Weather Location</h3>
+        <button type="button" id="closeWeatherLocationModalBtn" class="text-taupe hover:text-berry text-lg">✕</button>
+      </div>
+      <div>
+        <label for="weatherLocationInput" class="block text-xs font-medium text-taupe mb-1">Address, City, or ZIP</label>
+        <input id="weatherLocationInput" type="text" required maxlength="200" placeholder="e.g., Portland, OR or 97201" class="w-full bg-cream border border-sand rounded-xl px-3 py-2 text-sm text-espresso placeholder:text-taupe/70 focus:outline-none focus:border-berry" />
+      </div>
+      <div id="weatherStatus" class="hidden text-xs leading-snug"></div>
+      <div class="flex items-center gap-2">
+        <button type="submit" id="saveWeatherBtn" class="flex-1 bg-berry hover:bg-berryDark text-ivory text-sm font-medium py-2 rounded-xl shadow-sm transition">
+          Save Location
+        </button>
+        <button type="button" id="cancelWeatherLocationBtn" class="bg-linen hover:bg-sand text-espresso text-sm font-medium px-4 py-2 rounded-xl transition">
+          Cancel
+        </button>
+      </div>
+    </form>
   </div>
 
   <!-- Add / Edit Item Modal -->

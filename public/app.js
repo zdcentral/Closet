@@ -1999,20 +1999,42 @@
       return;
     }
     el.textContent = message;
-    el.className = `text-[11px] leading-snug ${isError ? 'text-berry font-medium' : 'text-taupe'}`;
+    el.className = `text-xs leading-snug ${isError ? 'text-berry font-medium' : 'text-taupe'}`;
   }
 
   function syncWeatherSettingsForm() {
     const loc = weatherState && weatherState.configured ? weatherState.location : null;
     selectedWeatherUnit = (loc && loc.unit === 'celsius') ? 'celsius' : 'fahrenheit';
     renderWeatherUnitButtons();
-    $('weatherLocationInput').value = loc ? (loc.query || loc.display_name || '') : '';
     $('clearWeatherBtn').classList.toggle('hidden', !loc);
+    const summary = $('weatherSummaryText');
     if (loc && loc.display_name) {
-      setWeatherStatus(`Saved: ${loc.display_name}`, false);
+      if (weatherState && weatherState.available === false) {
+        summary.textContent = `Saved: ${loc.display_name} (forecast unavailable)`;
+        summary.title = weatherState.error || 'Weather service temporarily unavailable';
+        summary.className = 'text-[11px] text-berry truncate';
+      } else {
+        summary.textContent = `Saved: ${loc.display_name}`;
+        summary.title = loc.display_name;
+        summary.className = 'text-[11px] text-taupe truncate';
+      }
     } else {
-      setWeatherStatus('', false);
+      summary.textContent = 'No location set';
+      summary.title = '';
+      summary.className = 'text-[11px] text-taupe/70 truncate';
     }
+  }
+
+  function openWeatherLocationModal() {
+    const loc = weatherState && weatherState.configured ? weatherState.location : null;
+    $('weatherLocationInput').value = loc ? (loc.query || loc.display_name || '') : '';
+    setWeatherStatus(loc && loc.display_name ? `Current: ${loc.display_name}` : '', false);
+    $('weatherLocationModal').classList.remove('hidden');
+    requestAnimationFrame(() => $('weatherLocationInput').focus());
+  }
+
+  function closeWeatherLocationModal() {
+    $('weatherLocationModal').classList.add('hidden');
   }
 
   function renderWeatherBar(data) {
@@ -2050,9 +2072,7 @@
     try {
       weatherState = await apiFetch('/api/weather');
       renderWeatherBar(weatherState);
-      if (!$('settingsModal').classList.contains('hidden')) {
-        syncWeatherSettingsForm();
-      }
+      syncWeatherSettingsForm();
     } catch {
       renderWeatherBar(null);
     }
@@ -2063,6 +2083,26 @@
     $('settingsModal').classList.remove('hidden');
   }
 
+  async function setWeatherUnit(unit) {
+    if (selectedWeatherUnit === unit) return;
+    selectedWeatherUnit = unit;
+    renderWeatherUnitButtons();
+    if (weatherState && weatherState.configured) {
+      try {
+        const data = await apiFetch('/api/weather/location', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ unit })
+        });
+        weatherState = data;
+        renderWeatherBar(data);
+        syncWeatherSettingsForm();
+      } catch {
+        // Keep UI responsive; next refresh will reconcile
+      }
+    }
+  }
+
   // Settings modal & weather listeners
   $('openSettingsBtn').onclick = openSettingsModal;
   $('weatherPill').onclick = openSettingsModal;
@@ -2071,14 +2111,15 @@
     if (e.target === $('settingsModal')) $('settingsModal').classList.add('hidden');
   };
 
-  $('weatherUnitFBtn').onclick = () => {
-    selectedWeatherUnit = 'fahrenheit';
-    renderWeatherUnitButtons();
+  $('openWeatherLocationBtn').onclick = openWeatherLocationModal;
+  $('closeWeatherLocationModalBtn').onclick = closeWeatherLocationModal;
+  $('cancelWeatherLocationBtn').onclick = closeWeatherLocationModal;
+  $('weatherLocationModal').onclick = (e) => {
+    if (e.target === $('weatherLocationModal')) closeWeatherLocationModal();
   };
-  $('weatherUnitCBtn').onclick = () => {
-    selectedWeatherUnit = 'celsius';
-    renderWeatherUnitButtons();
-  };
+
+  $('weatherUnitFBtn').onclick = () => setWeatherUnit('fahrenheit');
+  $('weatherUnitCBtn').onclick = () => setWeatherUnit('celsius');
 
   $('weatherForm').onsubmit = async (e) => {
     e.preventDefault();
@@ -2102,11 +2143,12 @@
       weatherState = data;
       renderWeatherBar(data);
       syncWeatherSettingsForm();
+      closeWeatherLocationModal();
     } catch (err) {
       setWeatherStatus(err.message || 'Could not find that location.', true);
     } finally {
       saveBtn.disabled = false;
-      saveBtn.textContent = 'Save';
+      saveBtn.textContent = 'Save Location';
     }
   };
 
@@ -2119,7 +2161,7 @@
       renderWeatherBar(weatherState);
       syncWeatherSettingsForm();
     } catch (err) {
-      setWeatherStatus(err.message || 'Failed to clear location.', true);
+      alert(err.message || 'Failed to clear location.');
     } finally {
       clearBtn.disabled = false;
     }
