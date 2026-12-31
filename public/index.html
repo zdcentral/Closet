@@ -127,9 +127,9 @@
                 <input id="itemRotSlider" type="range" min="-45" max="45" step="1" value="0" class="w-full" />
               </div>
 
-              <!-- 👟 Shoe Pair Mode (ONLY visible for shoes) -->
+              <!-- Pair / Mirror Mode (ONLY visible for shoes and accessories) -->
               <div id="pairModeSection" class="hidden space-y-2.5 bg-cream border border-sand rounded-xl p-3">
-                <div class="text-[11px] font-semibold uppercase tracking-wider text-taupe">👟 Shoe Pair Mode</div>
+                <div id="pairModeTitle" class="text-[11px] font-semibold uppercase tracking-wider text-taupe">🪞 Pair Mode</div>
                 <div class="grid grid-cols-3 gap-1.5">
                   <button id="pairSingleBtn" class="text-xs font-medium py-1.5 rounded-lg transition">Single</button>
                   <button id="pairSplitBtn" class="text-xs font-medium py-1.5 rounded-lg transition">✂️ Split L/R</button>
@@ -138,8 +138,8 @@
 
                 <div id="pairActiveControls" class="hidden space-y-2.5 pt-2 border-t border-sand">
                   <div class="grid grid-cols-2 gap-1.5">
-                    <button id="selectLeftPieceBtn" class="text-xs font-medium py-1.5 rounded-lg transition">Left Shoe</button>
-                    <button id="selectRightPieceBtn" class="text-xs font-medium py-1.5 rounded-lg transition">Right Shoe</button>
+                    <button id="selectLeftPieceBtn" class="text-xs font-medium py-1.5 rounded-lg transition">Left</button>
+                    <button id="selectRightPieceBtn" class="text-xs font-medium py-1.5 rounded-lg transition">Right</button>
                   </div>
                   <div id="splitLineRow">
                     <label class="flex justify-between text-xs text-espresso mb-0.5">
@@ -180,25 +180,6 @@
                   <button id="clearEraseBtn" class="flex-1 bg-ivory hover:bg-berrySoft text-berry text-xs font-medium py-1.5 rounded-lg border border-berryEdge transition">
                     🗑️ Clear Mask
                   </button>
-                </div>
-              </div>
-
-              <!-- Trim Sliders -->
-              <div id="trimControls" class="space-y-2 bg-cream border border-sand rounded-xl p-3">
-                <div class="text-[11px] font-semibold uppercase tracking-wider text-taupe">✂️ Edge Trim</div>
-                <div>
-                  <label class="flex justify-between text-xs text-espresso mb-0.5">
-                    <span>Trim Top</span>
-                    <span id="cropTopVal" class="text-taupe">0%</span>
-                  </label>
-                  <input id="cropTopSlider" type="range" min="0" max="40" step="0.5" value="0" class="w-full" />
-                </div>
-                <div>
-                  <label class="flex justify-between text-xs text-espresso mb-0.5">
-                    <span>Trim Bottom</span>
-                    <span id="cropBottomVal" class="text-taupe">0%</span>
-                  </label>
-                  <input id="cropBottomSlider" type="range" min="0" max="40" step="0.5" value="0" class="w-full" />
                 </div>
               </div>
 

@@ -644,18 +644,23 @@ async function safeUnlinkUpload(urlPath) {
   }
 }
 
-const parseItem = (row) => ({
-  ...row,
-  thumb_path: row.thumb_path || row.image_path,
-  seasons: safeJsonParse(row.seasons, []),
-  rotation: Number(row.rotation) || 0,
-  warp_points: row.warp_points ? safeJsonParse(row.warp_points, null) : null,
-  crop_top: Number(row.crop_top) || 0,
-  crop_bottom: Number(row.crop_bottom) || 0,
-  avatar_mask: row.avatar_mask ? safeJsonParse(row.avatar_mask, []) : [],
-  layer_mask: row.layer_mask ? safeJsonParse(row.layer_mask, []) : [],
-  split_config: row.split_config ? safeJsonParse(row.split_config, null) : null
-});
+const PAIR_MODE_CATEGORIES = new Set(['shoes', 'accessory']);
+
+const parseItem = (row) => {
+  const { crop_top: _legacyCropTop, crop_bottom: _legacyCropBottom, ...rest } = row;
+  return {
+    ...rest,
+    thumb_path: row.thumb_path || row.image_path,
+    seasons: safeJsonParse(row.seasons, []),
+    rotation: Number(row.rotation) || 0,
+    warp_points: row.warp_points ? safeJsonParse(row.warp_points, null) : null,
+    avatar_mask: row.avatar_mask ? safeJsonParse(row.avatar_mask, []) : [],
+    layer_mask: row.layer_mask ? safeJsonParse(row.layer_mask, []) : [],
+    split_config: PAIR_MODE_CATEGORIES.has(row.category) && row.split_config
+      ? safeJsonParse(row.split_config, null)
+      : null
+  };
+};
 
 function getItemsMap() {
   const map = new Map();
@@ -870,6 +875,9 @@ app.patch('/api/items/:id/transform', (req, res) => {
   const id = parsePositiveId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid item ID' });
 
+  const existing = stmts.getItemById.get(id);
+  if (!existing) return res.status(404).json({ error: 'Item not found' });
+
   const body = req.body || {};
   const offset_x = Number(body.offset_x);
   const offset_y = Number(body.offset_y);
@@ -877,8 +885,6 @@ app.patch('/api/items/:id/transform', (req, res) => {
   const height = body.height !== null && body.height !== undefined ? Number(body.height) : null;
   const rotation = Number(body.rotation ?? 0);
   const z_index = Number(body.z_index);
-  const crop_top = Number(body.crop_top ?? 0);
-  const crop_bottom = Number(body.crop_bottom ?? 0);
 
   if (
     !isFiniteInRange(offset_x, -200, 300) ||
@@ -886,9 +892,7 @@ app.patch('/api/items/:id/transform', (req, res) => {
     !isFiniteInRange(width, 1, 300) ||
     (height !== null && !isFiniteInRange(height, 1, 300)) ||
     !isFiniteInRange(rotation, -360, 360) ||
-    !isFiniteInRange(z_index, 0, 1000) ||
-    !isFiniteInRange(crop_top, 0, 45) ||
-    !isFiniteInRange(crop_bottom, 0, 45)
+    !isFiniteInRange(z_index, 0, 1000)
   ) {
     return res.status(400).json({ error: 'Invalid transform parameters' });
   }
@@ -907,7 +911,11 @@ app.patch('/api/items/:id/transform', (req, res) => {
     return res.status(400).json({ error: 'Invalid warp, mask, or split configuration' });
   }
 
-  const result = stmts.updateItemTransform.run(
+  if (split_config && !PAIR_MODE_CATEGORIES.has(existing.category)) {
+    return res.status(400).json({ error: 'Split/mirror mode is only supported for shoes and accessories' });
+  }
+
+  stmts.updateItemTransform.run(
     Number(offset_x.toFixed(2)),
     Number(offset_y.toFixed(2)),
     Number(width.toFixed(2)),
@@ -915,15 +923,13 @@ app.patch('/api/items/:id/transform', (req, res) => {
     Number(rotation.toFixed(1)),
     Math.round(z_index),
     warp_points ? JSON.stringify(warp_points) : null,
-    Number(crop_top.toFixed(2)),
-    Number(crop_bottom.toFixed(2)),
+    0,
+    0,
     avatar_mask.length ? JSON.stringify(avatar_mask) : null,
     layer_mask.length ? JSON.stringify(layer_mask) : null,
     split_config ? JSON.stringify(split_config) : null,
     id
   );
-
-  if (result.changes === 0) return res.status(404).json({ error: 'Item not found' });
 
   const updated = stmts.getItemById.get(id);
   res.json(parseItem(updated));

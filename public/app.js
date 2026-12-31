@@ -1092,12 +1092,12 @@
     ctx.restore();
   }
 
+  function supportsPairMode(item) {
+    return Boolean(item && (item.category === 'shoes' || item.category === 'accessory'));
+  }
+
   function drawSplitItem(ctx, item, img, canvasW, canvasH) {
     const cfg = item.split_config;
-    const cropTop = Math.max(0, Math.min(0.45, (item.crop_top || 0) / 100));
-    const cropBottom = Math.max(0, Math.min(0.45, (item.crop_bottom || 0) / 100));
-    const sy = cropTop * img.naturalHeight;
-    const sh = Math.max(1, (1 - cropTop - cropBottom) * img.naturalHeight);
     const splitX = Math.max(0.15, Math.min(0.85, cfg.splitX || 0.5));
 
     const drawPiece = (piece, sx, sw, flipX) => {
@@ -1112,7 +1112,7 @@
       ctx.translate(cx, cy);
       if (piece.rotation) ctx.rotate((piece.rotation * Math.PI) / 180);
       if (flipX) ctx.scale(-1, 1);
-      ctx.drawImage(img, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
+      ctx.drawImage(img, sx, 0, sw, img.naturalHeight, -w / 2, -h / 2, w, h);
       ctx.restore();
     };
 
@@ -1133,29 +1133,23 @@
     for (let i = 0; i < pts.length; i++) {
       ptsHash += `${pts[i].x},${pts[i].y};`;
     }
-    return `${item.image_path}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${item.crop_top || 0}|${item.crop_bottom || 0}|${divs}|${ptsHash}`;
+    return `${item.image_path}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${divs}|${ptsHash}`;
   }
 
   function drawWarpedItem(ctx, item, img, canvasW, canvasH) {
-    if (item.split_config) {
+    if (supportsPairMode(item) && item.split_config) {
       drawSplitItem(ctx, item, img, canvasW, canvasH);
       return;
     }
 
     const h = getItemHeight(item, img);
-    const cropTop = Math.max(0, Math.min(0.45, (item.crop_top || 0) / 100));
-    const cropBottom = Math.max(0, Math.min(0.45, (item.crop_bottom || 0) / 100));
-    const vMin = cropTop;
-    const vMax = Math.max(vMin + 0.05, 1 - cropBottom);
 
     // Fast path: unwarped items render with a single drawImage instead of 512 triangles
     if (isIdentityWarp(item)) {
-      const sy = vMin * img.naturalHeight;
-      const sh = Math.max(1, (vMax - vMin) * img.naturalHeight);
       const dx = (item.offset_x / 100) * canvasW;
-      const dy = ((item.offset_y + vMin * h) / 100) * canvasH;
+      const dy = (item.offset_y / 100) * canvasH;
       const dw = (item.width / 100) * canvasW;
-      const dh = (((vMax - vMin) * h) / 100) * canvasH;
+      const dh = (h / 100) * canvasH;
 
       if (item.rotation) {
         const cx = ((item.offset_x + item.width / 2) / 100) * canvasW;
@@ -1164,10 +1158,10 @@
         ctx.translate(cx, cy);
         ctx.rotate((item.rotation * Math.PI) / 180);
         ctx.translate(-cx, -cy);
-        ctx.drawImage(img, 0, sy, img.naturalWidth, sh, dx, dy, dw, dh);
+        ctx.drawImage(img, dx, dy, dw, dh);
         ctx.restore();
       } else {
-        ctx.drawImage(img, 0, sy, img.naturalWidth, sh, dx, dy, dw, dh);
+        ctx.drawImage(img, dx, dy, dw, dh);
       }
       return;
     }
@@ -1197,7 +1191,7 @@
     const verts = new Array(cols * cols);
 
     for (let r = 0; r <= divs; r++) {
-      const v = vMin + (r / divs) * (vMax - vMin);
+      const v = r / divs;
       const texV = v * img.naturalHeight;
       for (let c = 0; c <= divs; c++) {
         const u = c / divs;
@@ -1500,7 +1494,7 @@
 
     activeItems.forEach(item => {
       if (item.id === selectedFitItemId) return;
-      const boxes = item.split_config
+      const boxes = (supportsPairMode(item) && item.split_config)
         ? [item.split_config.left, item.split_config.right]
         : [{ offset_x: item.offset_x, offset_y: item.offset_y, width: item.width, height: getItemHeight(item, getImage(item.image_path)), rotation: item.rotation || 0 }];
 
@@ -1535,8 +1529,9 @@
       { id: 'w',  left: '0%',   top: '50%',  cursor: 'ew-resize' }
     ];
 
-    if (fitSubMode === 'box' || selected.split_config) {
-      if (selected.split_config) {
+    const selectedIsSplit = Boolean(supportsPairMode(selected) && selected.split_config);
+    if (fitSubMode === 'box' || selectedIsSplit) {
+      if (selectedIsSplit) {
         if (mirrorMode) {
           const svgNS = 'http://www.w3.org/2000/svg';
           const svg = document.createElementNS(svgNS, 'svg');
@@ -1924,8 +1919,9 @@
 
     const canMaskUnder = canItemMaskUnder(selected);
     const activeSlot = getEquippedSlotForItem(selected.id);
+    const canPair = supportsPairMode(selected);
     const isShoes = selected.category === 'shoes';
-    const isSplit = Boolean(selected.split_config);
+    const isSplit = Boolean(canPair && selected.split_config);
 
     if (!canMaskUnder && fitSubMode === 'mask_under') fitSubMode = 'box';
     if (isSplit && fitSubMode === 'warp') fitSubMode = 'box';
@@ -1934,11 +1930,6 @@
     $('fitTools').classList.remove('hidden');
     $('fitZSlider').value = selected.z_index;
     $('fitZVal').textContent = selected.z_index;
-
-    $('cropTopSlider').value = selected.crop_top || 0;
-    $('cropTopVal').textContent = `${selected.crop_top || 0}%`;
-    $('cropBottomSlider').value = selected.crop_bottom || 0;
-    $('cropBottomVal').textContent = `${selected.crop_bottom || 0}%`;
 
     const isBox = fitSubMode === 'box';
     const isWarp = fitSubMode === 'warp';
@@ -1962,8 +1953,9 @@
     $('itemRotSlider').value = selected.rotation || 0;
     $('itemRotVal').textContent = `${selected.rotation || 0}°`;
 
-    $('pairModeSection').classList.toggle('hidden', !(isBox && isShoes));
-    if (isShoes) {
+    $('pairModeSection').classList.toggle('hidden', !(isBox && canPair));
+    if (canPair) {
+      $('pairModeTitle').textContent = isShoes ? '👟 Shoe Pair Mode' : '🪞 Pair / Mirror Mode';
       const pMode = selected.split_config ? selected.split_config.mode : 'single';
       $('pairSingleBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'single' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
       $('pairSplitBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'split' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
@@ -1971,6 +1963,8 @@
 
       $('pairActiveControls').classList.toggle('hidden', !isSplit);
       if (isSplit) {
+        $('selectLeftPieceBtn').textContent = isShoes ? 'Left Shoe' : 'Left';
+        $('selectRightPieceBtn').textContent = isShoes ? 'Right Shoe' : 'Right';
         $('selectLeftPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'left' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
         $('selectRightPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'right' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
         $('splitLineRow').classList.toggle('hidden', pMode !== 'split');
@@ -1991,7 +1985,6 @@
 
     $('mirrorControlRow').classList.toggle('hidden', isBox && !isSplit);
     $('eraserControls').classList.toggle('hidden', !isAnyErase);
-    $('trimControls').classList.toggle('hidden', isAnyErase);
     $('resetRow').classList.toggle('hidden', isAnyErase || isSplit);
 
     $('toggleMirrorBtn').textContent = mirrorMode ? 'ON' : 'OFF';
@@ -2795,10 +2788,10 @@
     scheduleStageRender({ clothing: true, overlay: true });
   };
 
-  // Shoe pair mode listeners
+  // Pair / Mirror mode listeners (shoes & accessories only)
   $('pairSingleBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
+    if (!item || !supportsPairMode(item)) return;
     item.split_config = null;
     renderFitPanel();
     renderStage();
@@ -2806,7 +2799,7 @@
 
   $('pairSplitBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
+    if (!item || !supportsPairMode(item)) return;
     item.split_config = createSplitConfig(item, 'split');
     activePairSide = 'left';
     renderFitPanel();
@@ -2815,7 +2808,7 @@
 
   $('pairMirrorBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
+    if (!item || !supportsPairMode(item)) return;
     item.split_config = createSplitConfig(item, 'mirror');
     activePairSide = 'left';
     renderFitPanel();
@@ -2870,22 +2863,6 @@
     scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
   };
 
-  $('cropTopSlider').oninput = (e) => {
-    const item = getItemById(selectedFitItemId);
-    if (!item) return;
-    item.crop_top = Number(e.target.value);
-    $('cropTopVal').textContent = `${item.crop_top}%`;
-    scheduleStageRender({ clothing: true });
-  };
-
-  $('cropBottomSlider').oninput = (e) => {
-    const item = getItemById(selectedFitItemId);
-    if (!item) return;
-    item.crop_bottom = Number(e.target.value);
-    $('cropBottomVal').textContent = `${item.crop_bottom}%`;
-    scheduleStageRender({ clothing: true });
-  };
-
   $('fitZSlider').oninput = (e) => {
     const item = getItemById(selectedFitItemId);
     if (!item) return;
@@ -2926,11 +2903,9 @@
           rotation: item.rotation || 0,
           z_index: item.z_index,
           warp_points: item.warp_points,
-          crop_top: item.crop_top || 0,
-          crop_bottom: item.crop_bottom || 0,
           avatar_mask: item.avatar_mask || [],
           layer_mask: item.layer_mask || [],
-          split_config: item.split_config || null
+          split_config: supportsPairMode(item) ? (item.split_config || null) : null
         })
       });
       state.items = state.items.map(i => i.id === updated.id ? updated : i);
