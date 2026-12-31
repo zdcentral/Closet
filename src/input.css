@@ -12,6 +12,15 @@ body {
   user-select: none;
 }
 
+.ui-icon {
+  display: inline-block;
+  font-variant-emoji: text;
+  color: currentColor;
+  font-size: 1em;
+  line-height: 1;
+  vertical-align: -0.06em;
+}
+
 .stage-bg {
   background: radial-gradient(circle at 50% 35%, #FFFDF9 0%, #F1E9DF 100%);
 }
