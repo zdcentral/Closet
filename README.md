@@ -1,4 +1,4 @@
-# 👗 My Closet
+# 👗 Dressform
 
 A lightweight, self-hosted virtual wardrobe web app for visualizing outfits on a custom avatar, organizing clothing items, and picking daily looks—built with Node.js, Express, and SQLite, and designed to run smoothly on desktop browsers or a wall-mounted tablet display.
 
