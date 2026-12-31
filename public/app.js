@@ -449,7 +449,211 @@
     return { slots, item_ids };
   }
 
+  // =====================================================================
+  // Fit Persistence Manager (debounced auto-save, flush-on-boundary, race guard)
+  // =====================================================================
+  const dirtyFitItemIds = new Set();
+  const fitSaveTimers = new Map();
+  const fitSaveSeq = new Map();
+  const inFlightFitSaves = new Set();
+  let loadStateSeq = 0;
+  let isInteractingWithFit = false;
+  let saveBtnResetTimer = 0;
+
+  function isFiniteNumInRange(val, min, max) {
+    return typeof val === 'number' && Number.isFinite(val) && val >= min && val <= max;
+  }
+
+  function buildValidatedTransformPayload(item) {
+    if (!item || !item.id) return null;
+    const offset_x = Number(item.offset_x);
+    const offset_y = Number(item.offset_y);
+    const width = Number(item.width);
+    const height = (item.height !== null && item.height !== undefined) ? Number(item.height) : null;
+    const rotation = Number(item.rotation || 0);
+    const z_index = Number(item.z_index);
+
+    if (
+      !isFiniteNumInRange(offset_x, -200, 300) ||
+      !isFiniteNumInRange(offset_y, -200, 300) ||
+      !isFiniteNumInRange(width, 1, 300) ||
+      (height !== null && !isFiniteNumInRange(height, 1, 300)) ||
+      !isFiniteNumInRange(rotation, -360, 360) ||
+      !isFiniteNumInRange(z_index, 0, 1000)
+    ) {
+      return null;
+    }
+
+    let warp_points = null;
+    if (item.warp_points !== null && item.warp_points !== undefined) {
+      if (!Array.isArray(item.warp_points) || item.warp_points.length < 4 || item.warp_points.length > 100) {
+        return null;
+      }
+      const side = Math.round(Math.sqrt(item.warp_points.length));
+      if (side * side !== item.warp_points.length || side < 2) return null;
+      for (const pt of item.warp_points) {
+        if (!pt || !isFiniteNumInRange(Number(pt.x), -5, 5) || !isFiniteNumInRange(Number(pt.y), -5, 5)) {
+          return null;
+        }
+      }
+      warp_points = item.warp_points;
+    }
+
+    let split_config = null;
+    if (supportsPairMode(item) && item.split_config) {
+      const cfg = item.split_config;
+      const validPiece = (p) => (
+        p &&
+        isFiniteNumInRange(Number(p.offset_x), -200, 300) &&
+        isFiniteNumInRange(Number(p.offset_y), -200, 300) &&
+        isFiniteNumInRange(Number(p.width), 1, 300) &&
+        isFiniteNumInRange(Number(p.height), 1, 300) &&
+        isFiniteNumInRange(Number(p.rotation || 0), -360, 360)
+      );
+      if (
+        (cfg.mode !== 'split' && cfg.mode !== 'mirror') ||
+        !isFiniteNumInRange(Number(cfg.splitX ?? 0.5), 0.1, 0.9) ||
+        !validPiece(cfg.left) ||
+        !validPiece(cfg.right)
+      ) {
+        return null;
+      }
+      split_config = cfg;
+    }
+
+    return {
+      offset_x,
+      offset_y,
+      width,
+      height,
+      rotation,
+      z_index,
+      warp_points,
+      avatar_mask: Array.isArray(item.avatar_mask) ? item.avatar_mask : [],
+      layer_mask: Array.isArray(item.layer_mask) ? item.layer_mask : [],
+      split_config
+    };
+  }
+
+  function updateSaveFitButtonStatus(status) {
+    const btn = $('saveFitBtn');
+    if (!btn) return;
+    clearTimeout(saveBtnResetTimer);
+    if (status === 'saving') {
+      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u21BB</span><span>Saving...</span>';
+    } else if (status === 'saved') {
+      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Saved</span>';
+      saveBtnResetTimer = setTimeout(() => {
+        if (!dirtyFitItemIds.size && !inFlightFitSaves.size) {
+          btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Save Item Position</span>';
+        }
+      }, 1400);
+    } else if (status === 'error') {
+      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u26A0\uFE0E</span><span>Save Failed — Retry</span>';
+    } else {
+      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Save Item Position</span>';
+    }
+  }
+
+  async function persistItemTransform(itemId, { keepalive = false, showFeedback = true } = {}) {
+    const timer = fitSaveTimers.get(itemId);
+    if (timer) {
+      clearTimeout(timer);
+      fitSaveTimers.delete(itemId);
+    }
+
+    const item = getItemById(itemId);
+    if (!item) {
+      dirtyFitItemIds.delete(itemId);
+      return true;
+    }
+
+    const payload = buildValidatedTransformPayload(item);
+    if (!payload) {
+      console.warn('Refused to persist invalid transform payload for item', itemId);
+      dirtyFitItemIds.delete(itemId);
+      return false;
+    }
+
+    const seq = (fitSaveSeq.get(itemId) || 0) + 1;
+    fitSaveSeq.set(itemId, seq);
+    dirtyFitItemIds.delete(itemId);
+    inFlightFitSaves.add(itemId);
+    if (showFeedback && itemId === selectedFitItemId) {
+      updateSaveFitButtonStatus('saving');
+    }
+
+    const url = `/api/items/${encodeURIComponent(itemId)}/transform`;
+    const bodyStr = JSON.stringify(payload);
+
+    if (keepalive) {
+      try {
+        fetch(url, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr,
+          keepalive: true
+        }).catch(() => {});
+      } catch {
+        // Ignore unload fetch errors
+      } finally {
+        inFlightFitSaves.delete(itemId);
+      }
+      return true;
+    }
+
+    try {
+      const updated = await apiFetch(url, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr
+      });
+      // Only merge server response if no newer local edits occurred while in flight
+      if (fitSaveSeq.get(itemId) === seq && !dirtyFitItemIds.has(itemId)) {
+        state.items = state.items.map(i => i.id === updated.id ? updated : i);
+        rebuildItemIndex();
+      }
+      if (showFeedback && itemId === selectedFitItemId && !dirtyFitItemIds.has(itemId)) {
+        updateSaveFitButtonStatus('saved');
+      }
+      return true;
+    } catch (err) {
+      console.error('Failed to save item fit:', err);
+      dirtyFitItemIds.add(itemId);
+      if (showFeedback && itemId === selectedFitItemId) {
+        updateSaveFitButtonStatus('error');
+      }
+      return false;
+    } finally {
+      inFlightFitSaves.delete(itemId);
+    }
+  }
+
+  function markFitDirty(itemId, { delayMs = 400 } = {}) {
+    if (!itemId) return;
+    dirtyFitItemIds.add(itemId);
+    const existingTimer = fitSaveTimers.get(itemId);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      fitSaveTimers.delete(itemId);
+      persistItemTransform(itemId);
+    }, delayMs);
+    fitSaveTimers.set(itemId, timer);
+  }
+
+  function flushDirtyFitSaves({ keepalive = false, onlyItemId = null, showFeedback = false } = {}) {
+    const ids = onlyItemId !== null
+      ? (dirtyFitItemIds.has(onlyItemId) ? [onlyItemId] : [])
+      : Array.from(dirtyFitItemIds);
+    if (!ids.length) return Promise.resolve([]);
+    return Promise.all(ids.map(id => persistItemTransform(id, { keepalive, showFeedback })));
+  }
+
   function setSelectedFitItem(id) {
+    if (selectedFitItemId && selectedFitItemId !== id && dirtyFitItemIds.has(selectedFitItemId)) {
+      flushDirtyFitSaves({ onlyItemId: selectedFitItemId });
+    }
     selectedFitItemId = id;
     const item = getItemById(id);
     if (!item) return;
@@ -474,6 +678,7 @@
   }
 
   function setActiveTab(tab) {
+    if (dirtyFitItemIds.size) flushDirtyFitSaves();
     updateTabVisibility(tab);
     if (tab === 'closet') {
       renderClosetGrid();
@@ -797,15 +1002,35 @@
     ctx.restore();
   }
 
-  async function loadState() {
+  async function loadState({ silent = false } = {}) {
+    if (silent && (fitMode || dirtyFitItemIds.size > 0 || inFlightFitSaves.size > 0 || isInteractingWithFit)) {
+      return;
+    }
+    if (!silent && dirtyFitItemIds.size > 0) {
+      await flushDirtyFitSaves();
+    }
+    const seq = ++loadStateSeq;
     try {
-      const data = await apiFetch('/api/state');
+      const data = await apiFetch('/api/state', { cache: 'no-store' });
+      if (seq !== loadStateSeq) return; // Discard stale out-of-order response
+
+      // Preserve any item currently dirty or mid-save so we never clobber an active edit
+      const protectedItems = new Map();
+      for (const id of [...dirtyFitItemIds, ...inFlightFitSaves]) {
+        const local = getItemById(id);
+        if (local) protectedItems.set(id, local);
+      }
+      if (protectedItems.size && Array.isArray(data.items)) {
+        data.items = data.items.map(srvItem => protectedItems.get(srvItem.id) || srvItem);
+      }
+
       state = data;
       state.avatars = normalizeAvatarsState(data);
       state.avatar = state.avatars.base;
       if (data.theme) applyTheme(data.theme);
       preloadAvatarImages();
       rebuildItemIndex();
+      warpedCache.clear();
       updateTabVisibility(activeTab);
       renderAll();
     } catch (err) {
@@ -1528,7 +1753,7 @@
 
     const img = getImage(selected.image_path);
     const h = getItemHeight(selected, img);
-    if (selected.height === null || selected.height === undefined) {
+    if ((selected.height === null || selected.height === undefined) && img && img.complete && img.naturalWidth > 0) {
       selected.height = h;
     }
 
@@ -1720,18 +1945,22 @@
   function startEraseStroke(e, item, updateCursor) {
     e.preventDefault();
     e.stopPropagation();
+    const rect = $('avatarStage').getBoundingClientRect();
+    if (!rect || rect.width < 2 || rect.height < 2) return;
+
     const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
     if (!Array.isArray(item[maskKey])) item[maskKey] = [];
 
-    const rect = $('avatarStage').getBoundingClientRect();
     const getPct = (ev) => ({
       x: Number((((ev.clientX - rect.left) / rect.width) * 100).toFixed(2)),
       y: Number((((ev.clientY - rect.top) / rect.height) * 100).toFixed(2))
     });
 
     const firstPt = getPct(e);
+    if (!Number.isFinite(firstPt.x) || !Number.isFinite(firstPt.y)) return;
     const stroke = { r: brushSize, mirror: mirrorMode, pts: [firstPt] };
     item[maskKey].push(stroke);
+    isInteractingWithFit = true;
 
     const activeItems = getEquippedItemsSorted();
     const selectedIdx = activeItems.findIndex(i => i.id === item.id);
@@ -1749,6 +1978,7 @@
     const onMove = (ev) => {
       updateCursor(ev);
       const pt = getPct(ev);
+      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
       const last = stroke.pts[stroke.pts.length - 1];
       if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.4) {
         stroke.pts.push(pt);
@@ -1762,9 +1992,11 @@
     };
 
     const cleanup = () => {
+      isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      markFitDirty(item.id, { delayMs: 300 });
     };
 
     window.addEventListener('pointermove', onMove);
@@ -1776,22 +2008,34 @@
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
+    if (!rect || rect.width < 2 || rect.height < 2) return;
     const startX = e.clientX;
     const startY = e.clientY;
-    const origX = target.offset_x;
-    const origY = target.offset_y;
+    const origX = Number(target.offset_x);
+    const origY = Number(target.offset_y);
+    if (!Number.isFinite(origX) || !Number.isFinite(origY)) return;
+
+    const itemId = selectedFitItemId;
+    let moved = false;
+    isInteractingWithFit = true;
 
     const onMove = (ev) => {
-      target.offset_x = Number((origX + ((ev.clientX - startX) / rect.width) * 100).toFixed(2));
-      target.offset_y = Number((origY + ((ev.clientY - startY) / rect.height) * 100).toFixed(2));
+      const nx = Number((origX + ((ev.clientX - startX) / rect.width) * 100).toFixed(2));
+      const ny = Number((origY + ((ev.clientY - startY) / rect.height) * 100).toFixed(2));
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
+      target.offset_x = nx;
+      target.offset_y = ny;
+      moved = true;
       if (onAfterUpdate) onAfterUpdate();
       scheduleStageRender({ clothing: true });
     };
     const cleanup = () => {
+      isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
       if (rebuildOverlayOnEnd) scheduleStageRender({ overlay: true });
+      if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
@@ -1802,13 +2046,24 @@
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
+    if (!rect || rect.width < 2 || rect.height < 2) return;
     const startX = e.clientX;
     const startY = e.clientY;
-    const oX = target.offset_x;
-    const oY = target.offset_y;
-    const oW = target.width;
-    const oH = target.height;
+    const oX = Number(target.offset_x);
+    const oY = Number(target.offset_y);
+    const oW = Number(target.width);
+    const resolvedH = (target.height !== null && target.height !== undefined)
+      ? Number(target.height)
+      : getItemHeight(target, target.image_path ? getImage(target.image_path) : null);
+    const oH = Number(resolvedH);
+    if (!Number.isFinite(oX) || !Number.isFinite(oY) || !Number.isFinite(oW) || !Number.isFinite(oH) || oW <= 0 || oH <= 0) {
+      return;
+    }
     const aspect = oH / oW;
+
+    const itemId = selectedFitItemId;
+    let moved = false;
+    isInteractingWithFit = true;
 
     const onMove = (ev) => {
       const dx = ((ev.clientX - startX) / rect.width) * 100;
@@ -1829,17 +2084,21 @@
         if (handle === 'n') { nh = Math.max(4, oH - dy); ny = oY + (oH - nh); }
       }
 
+      if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nw) || !Number.isFinite(nh)) return;
       target.offset_x = Number(nx.toFixed(2));
       target.offset_y = Number(ny.toFixed(2));
       target.width = Number(nw.toFixed(2));
       target.height = Number(nh.toFixed(2));
+      moved = true;
       if (onAfterUpdate) onAfterUpdate();
       scheduleStageRender({ clothing: true });
     };
     const cleanup = () => {
+      isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
@@ -1850,6 +2109,11 @@
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
+    if (!rect || rect.width < 2 || rect.height < 2) return;
+    const itemW = Number(item.width);
+    const itemH = Number(getItemHeight(item, getImage(item.image_path)));
+    if (!Number.isFinite(itemW) || !Number.isFinite(itemH) || itemW <= 0 || itemH <= 0) return;
+
     const startX = e.clientX;
     const startY = e.clientY;
     const origPt = { ...item.warp_points[pinIdx] };
@@ -1861,15 +2125,18 @@
     const origMirrorPt = mirrorIdx !== pinIdx ? { ...item.warp_points[mirrorIdx] } : null;
 
     const rot = item.rotation || 0;
+    let moved = false;
     isDraggingWarp = true;
+    isInteractingWithFit = true;
 
     const onMove = (ev) => {
       const dxStage = ((ev.clientX - startX) / rect.width) * 100;
       const dyStage = ((ev.clientY - startY) / rect.height) * 100;
       const [dxUnrot, dyUnrot] = rotateStagePoint(dxStage, dyStage, 0, 0, -rot);
 
-      const dxLocal = dxUnrot / item.width;
-      const dyLocal = dyUnrot / item.height;
+      const dxLocal = dxUnrot / itemW;
+      const dyLocal = dyUnrot / itemH;
+      if (!Number.isFinite(dxLocal) || !Number.isFinite(dyLocal)) return;
 
       item.warp_points[pinIdx] = {
         x: Number((origPt.x + dxLocal).toFixed(4)),
@@ -1883,16 +2150,19 @@
         };
       }
 
+      moved = true;
       updateWarpOverlayInPlace(item);
       scheduleStageRender({ clothing: true });
     };
     const cleanup = () => {
       isDraggingWarp = false;
+      isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
       // Re-render once at full mesh resolution when drag completes
       scheduleStageRender({ clothing: true });
+      if (moved) markFitDirty(item.id, { delayMs: 250 });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
@@ -2424,7 +2694,11 @@
   }
 
   function toggleFitMode() {
+    const turningOff = fitMode;
     fitMode = !fitMode;
+    if (turningOff && dirtyFitItemIds.size) {
+      flushDirtyFitSaves();
+    }
     if (fitMode) {
       fitBodyOpen = true;
       $('fitPanelBody').classList.remove('hidden');
@@ -2931,6 +3205,7 @@
     } else {
       scheduleStageRender({ clothing: true, overlay: true });
     }
+    markFitDirty(item.id, { delayMs: 450 });
   };
 
   $('resetItemRotBtn').onclick = () => {
@@ -2940,6 +3215,7 @@
     $('itemRotSlider').value = 0;
     $('itemRotVal').textContent = '0°';
     scheduleStageRender({ clothing: true, overlay: true });
+    markFitDirty(item.id, { delayMs: 200 });
   };
 
   // Pair / Mirror mode listeners (shoes & accessories only)
@@ -2949,6 +3225,7 @@
     item.split_config = null;
     renderFitPanel();
     renderStage();
+    markFitDirty(item.id, { delayMs: 200 });
   };
 
   $('pairSplitBtn').onclick = () => {
@@ -2958,6 +3235,7 @@
     activePairSide = 'left';
     renderFitPanel();
     renderStage();
+    markFitDirty(item.id, { delayMs: 200 });
   };
 
   $('pairMirrorBtn').onclick = () => {
@@ -2967,6 +3245,7 @@
     activePairSide = 'left';
     renderFitPanel();
     renderStage();
+    markFitDirty(item.id, { delayMs: 200 });
   };
 
   $('selectLeftPieceBtn').onclick = () => { activePairSide = 'left'; renderFitPanel(); renderStage(); };
@@ -2978,6 +3257,7 @@
     item.split_config.splitX = Number(e.target.value) / 100;
     $('splitLineVal').textContent = `${e.target.value}%`;
     scheduleStageRender({ clothing: true });
+    markFitDirty(item.id, { delayMs: 450 });
   };
 
   $('pieceRotSlider').oninput = (e) => {
@@ -2993,6 +3273,7 @@
     } else {
       scheduleStageRender({ clothing: true, overlay: true });
     }
+    markFitDirty(item.id, { delayMs: 450 });
   };
 
   $('brushSizeSlider').oninput = (e) => {
@@ -3007,6 +3288,7 @@
     if (!item[maskKey] || !item[maskKey].length) return;
     item[maskKey].pop();
     scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
+    markFitDirty(item.id, { delayMs: 250 });
   };
 
   $('clearEraseBtn').onclick = () => {
@@ -3015,6 +3297,7 @@
     const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
     item[maskKey] = [];
     scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
+    markFitDirty(item.id, { delayMs: 250 });
   };
 
   $('fitZSlider').oninput = (e) => {
@@ -3023,6 +3306,7 @@
     item.z_index = Number(e.target.value);
     $('fitZVal').textContent = item.z_index;
     scheduleStageRender({ clothing: true });
+    markFitDirty(item.id, { delayMs: 450 });
   };
 
   $('resetWarpBtn').onclick = () => {
@@ -3031,6 +3315,7 @@
     item.warp_points = null;
     warpedCache.delete(item.id);
     renderStage();
+    markFitDirty(item.id, { delayMs: 200 });
   };
 
   $('resetAspectBtn').onclick = () => {
@@ -3039,35 +3324,15 @@
     item.height = null;
     warpedCache.delete(item.id);
     renderStage();
+    markFitDirty(item.id, { delayMs: 200 });
   };
 
   $('saveFitBtn').onclick = async () => {
     const item = getItemById(selectedFitItemId);
     if (!item) return;
-    const btn = $('saveFitBtn');
-    try {
-      const updated = await apiFetch(`/api/items/${item.id}/transform`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          offset_x: item.offset_x,
-          offset_y: item.offset_y,
-          width: item.width,
-          height: item.height,
-          rotation: item.rotation || 0,
-          z_index: item.z_index,
-          warp_points: item.warp_points,
-          avatar_mask: item.avatar_mask || [],
-          layer_mask: item.layer_mask || [],
-          split_config: supportsPairMode(item) ? (item.split_config || null) : null
-        })
-      });
-      state.items = state.items.map(i => i.id === updated.id ? updated : i);
-      rebuildItemIndex();
-      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Saved</span>';
-      setTimeout(() => { btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Save Item Position</span>'; }, 1200);
-    } catch (err) {
-      alert(err.message);
+    const ok = await persistItemTransform(item.id, { showFeedback: true });
+    if (!ok) {
+      alert('Could not save item position. Please check your connection and try again.');
     }
   };
 
@@ -3097,6 +3362,10 @@
 
     try {
       if (editId) {
+        const numericId = Number(editId);
+        if (dirtyFitItemIds.has(numericId)) {
+          await flushDirtyFitSaves({ onlyItemId: numericId });
+        }
         const updated = await apiFetch(`/api/items/${editId}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
@@ -3830,6 +4099,25 @@
 
     el.textContent = HEADER_AFFIRMATIONS[chosenIdx] || HEADER_AFFIRMATIONS[0];
   }
+
+  // Flush any pending fit saves on background/refresh (iOS Safari safe) & re-sync across devices on focus
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (dirtyFitItemIds.size) flushDirtyFitSaves({ keepalive: true });
+    } else if (document.visibilityState === 'visible') {
+      loadState({ silent: true });
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (dirtyFitItemIds.size) flushDirtyFitSaves({ keepalive: true });
+  });
+
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) {
+      loadState({ silent: true });
+    }
+  });
 
   initHeaderGreeting();
   loadState();

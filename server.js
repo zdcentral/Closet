@@ -311,9 +311,11 @@ app.use(compression());
 
 app.use(express.json({ limit: '512kb' }));
 
-// Cross-site request (CSRF) guard for state-changing API calls
+// Cross-site request (CSRF) guard for state-changing API calls + no-store for API GET reads
 app.use('/api', (req, res, next) => {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     return next();
   }
 
@@ -578,7 +580,9 @@ function deriveSlotsFromItemIds(itemIds, itemsMap) {
 
 function validateWarpPoints(raw) {
   if (raw === null || raw === undefined) return null;
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) return undefined;
+  if (!Array.isArray(raw) || raw.length < 4 || raw.length > 100) return undefined;
+  const side = Math.round(Math.sqrt(raw.length));
+  if (side * side !== raw.length || side < 2) return undefined;
   const clean = [];
   for (const pt of raw) {
     if (!pt || typeof pt !== 'object') return undefined;
@@ -1002,7 +1006,8 @@ app.put('/api/items/:id', (req, res) => {
   if (result.changes === 0) return res.status(404).json({ error: 'Item not found' });
 
   const updated = stmts.getItemById.get(id);
-  res.json(parseItem(updated));
+  const photoCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM photo_items WHERE item_id = ?').get(id);
+  res.json({ ...parseItem(updated), photo_count: photoCountRow ? photoCountRow.cnt : 0 });
 });
 
 app.patch('/api/items/:id/transform', (req, res) => {
@@ -1013,12 +1018,16 @@ app.patch('/api/items/:id/transform', (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Item not found' });
 
   const body = req.body || {};
-  const offset_x = Number(body.offset_x);
-  const offset_y = Number(body.offset_y);
-  const width = Number(body.width);
-  const height = body.height !== null && body.height !== undefined ? Number(body.height) : null;
-  const rotation = Number(body.rotation ?? 0);
-  const z_index = Number(body.z_index);
+  const has = (k) => Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
+
+  const offset_x = has('offset_x') ? Number(body.offset_x) : Number(existing.offset_x);
+  const offset_y = has('offset_y') ? Number(body.offset_y) : Number(existing.offset_y);
+  const width = has('width') ? Number(body.width) : Number(existing.width);
+  const height = has('height')
+    ? (body.height === null ? null : Number(body.height))
+    : (existing.height !== null && existing.height !== undefined ? Number(existing.height) : null);
+  const rotation = has('rotation') ? Number(body.rotation) : Number(existing.rotation || 0);
+  const z_index = has('z_index') ? Number(body.z_index) : Number(existing.z_index);
 
   if (
     !isFiniteInRange(offset_x, -200, 300) ||
@@ -1031,10 +1040,18 @@ app.patch('/api/items/:id/transform', (req, res) => {
     return res.status(400).json({ error: 'Invalid transform parameters' });
   }
 
-  const warp_points = validateWarpPoints(body.warp_points);
-  const avatar_mask = validateMaskStrokes(body.avatar_mask);
-  const layer_mask = validateMaskStrokes(body.layer_mask);
-  const split_config = validateSplitConfig(body.split_config);
+  const warp_points = has('warp_points')
+    ? validateWarpPoints(body.warp_points)
+    : (existing.warp_points ? safeJsonParse(existing.warp_points, null) : null);
+  const avatar_mask = has('avatar_mask')
+    ? validateMaskStrokes(body.avatar_mask)
+    : (existing.avatar_mask ? safeJsonParse(existing.avatar_mask, []) : []);
+  const layer_mask = has('layer_mask')
+    ? validateMaskStrokes(body.layer_mask)
+    : (existing.layer_mask ? safeJsonParse(existing.layer_mask, []) : []);
+  const split_config = has('split_config')
+    ? validateSplitConfig(body.split_config)
+    : (existing.split_config ? safeJsonParse(existing.split_config, null) : null);
 
   if (
     warp_points === undefined ||
@@ -1066,7 +1083,8 @@ app.patch('/api/items/:id/transform', (req, res) => {
   );
 
   const updated = stmts.getItemById.get(id);
-  res.json(parseItem(updated));
+  const photoCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM photo_items WHERE item_id = ?').get(id);
+  res.json({ ...parseItem(updated), photo_count: photoCountRow ? photoCountRow.cnt : 0 });
 });
 
 app.delete('/api/items/:id', async (req, res, next) => {
