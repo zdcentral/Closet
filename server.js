@@ -194,9 +194,13 @@ function fileHash8(filePath) {
 
 const STYLES_HASH = fileHash8(path.join(PUBLIC_DIR, 'styles.css'));
 const APP_JS_HASH = fileHash8(path.join(PUBLIC_DIR, 'app.js'));
+const LOGO_HASH = fileHash8(path.join(PUBLIC_DIR, 'logo.webp'));
+const FAVICON_HASH = fileHash8(path.join(PUBLIC_DIR, 'favicon.png'));
 const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
   .replace('/styles.css', `/styles.css?v=${STYLES_HASH}`)
-  .replace('/app.js', `/app.js?v=${APP_JS_HASH}`);
+  .replace('/app.js', `/app.js?v=${APP_JS_HASH}`)
+  .replace('/logo.webp', `/logo.webp?v=${LOGO_HASH}`)
+  .replace('/favicon.png', `/favicon.png?v=${FAVICON_HASH}`);
 
 const INLINE_SCRIPT_HASHES = [];
 for (const match of INDEX_HTML.matchAll(/<script(?![^>]*\bsrc\b)[^>]*>([\s\S]*?)<\/script>/gi)) {
@@ -1181,7 +1185,7 @@ async function geocodeLocation(query) {
     headers: {
       Accept: 'application/json',
       'Accept-Language': 'en',
-      'User-Agent': 'MyCloset/1.0 (self-hosted personal wardrobe app)'
+      'User-Agent': 'Dressform/1.0 (self-hosted personal wardrobe app)'
     },
     signal: AbortSignal.timeout(WEATHER_FETCH_TIMEOUT_MS)
   });
@@ -1393,7 +1397,7 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: status >= 500 ? 'Internal server error' : err.message });
 });
 
-const server = app.listen(PORT, () => console.log(`My Closet running on port ${PORT}`));
+const server = app.listen(PORT, () => console.log(`Dressform running on port ${PORT}`));
 
 function shutdown() {
   server.close(() => {

@@ -1,4 +1,4 @@
-name: Publish Closet Image
+name: Publish Dressform Image
 
 on:
   workflow_dispatch:

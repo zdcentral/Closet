@@ -1,7 +1,7 @@
 services:
   closet:
     image: ghcr.io/zdcentral/closet:latest
-    container_name: my-closet
+    container_name: dressform
     ports:
       - "8067:3000"
     environment:
