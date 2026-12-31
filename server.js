@@ -164,6 +164,7 @@ const stmts = {
     SET name = ?, item_ids = ?, slots = ?, tags = ?, notes = ?
     WHERE id = ?
   `),
+  updateOutfitTags: db.prepare('UPDATE outfits SET tags = ? WHERE id = ?'),
   deleteOutfit: db.prepare('DELETE FROM outfits WHERE id = ?'),
   listPhotos: db.prepare(`
     SELECT p.*, o.name AS outfit_name
@@ -845,10 +846,51 @@ const ALLOWED_THEMES = new Set(['rosewater', 'matcha', 'chambray', 'espresso', '
 const DEFAULT_THEME = 'rosewater';
 const THEME_SETTING_KEY = 'ui_theme';
 
+const DEFAULT_OUTFIT_TAGS = ['Work', 'Casual', 'Comfy', 'Cute', 'Date Night'];
+const DEFAULT_OUTFIT_TAG_KEYS = new Set(DEFAULT_OUTFIT_TAGS.map(t => t.toLowerCase()));
+const HIDDEN_OUTFIT_TAGS_KEY = 'hidden_outfit_tags';
+
 function getSavedTheme() {
   const row = stmts.getSetting.get(THEME_SETTING_KEY);
   const val = row && typeof row.value === 'string' ? row.value.trim() : '';
   return ALLOWED_THEMES.has(val) ? val : DEFAULT_THEME;
+}
+
+function getHiddenOutfitTags() {
+  const row = stmts.getSetting.get(HIDDEN_OUTFIT_TAGS_KEY);
+  if (!row || !row.value) return [];
+  const parsed = safeJsonParse(row.value, []);
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of parsed) {
+    if (typeof entry !== 'string') continue;
+    const key = entry.trim().toLowerCase();
+    if (key && !seen.has(key)) {
+      seen.add(key);
+      out.push(key);
+    }
+  }
+  return out;
+}
+
+function saveHiddenOutfitTags(keys) {
+  if (!keys.length) {
+    stmts.deleteSetting.run(HIDDEN_OUTFIT_TAGS_KEY);
+  } else {
+    stmts.upsertSetting.run(HIDDEN_OUTFIT_TAGS_KEY, JSON.stringify(keys));
+  }
+}
+
+function unhideOutfitTags(tags) {
+  if (!Array.isArray(tags) || !tags.length) return;
+  const hidden = getHiddenOutfitTags();
+  if (!hidden.length) return;
+  const tagKeys = new Set(tags.map(t => String(t).trim().toLowerCase()));
+  const next = hidden.filter(k => !tagKeys.has(k));
+  if (next.length !== hidden.length) {
+    saveHiddenOutfitTags(next);
+  }
 }
 
 app.get('/api/state', (req, res) => {
@@ -887,6 +929,7 @@ app.get('/api/state', (req, res) => {
     avatar: avatars.base,
     avatars,
     theme: getSavedTheme(),
+    hidden_outfit_tags: getHiddenOutfitTags(),
     items,
     outfits
   });
@@ -1196,6 +1239,7 @@ app.post('/api/outfits', (req, res) => {
     JSON.stringify(tags),
     notes
   );
+  unhideOutfitTags(tags);
 
   const created = stmts.getOutfitById.get(info.lastInsertRowid);
   res.status(201).json({ ...parseOutfit(created, itemsMap), photo_count: 0, photo_thumb: null });
@@ -1228,6 +1272,7 @@ app.put('/api/outfits/:id', (req, res) => {
     id
   );
   if (result.changes === 0) return res.status(404).json({ error: 'Outfit not found' });
+  unhideOutfitTags(tags);
 
   const updated = stmts.getOutfitById.get(id);
   const photoRows = stmts.listOutfitPhotoSummariesByOutfit.all(id);
@@ -1245,6 +1290,42 @@ app.delete('/api/outfits/:id', (req, res) => {
   const result = stmts.deleteOutfit.run(id);
   if (result.changes === 0) return res.status(404).json({ error: 'Outfit not found' });
   res.json({ deleted: true });
+});
+
+const deleteOutfitCategoryTx = db.transaction((targetKey) => {
+  let updatedOutfits = 0;
+  for (const row of stmts.listOutfits.all()) {
+    const tags = safeJsonParse(row.tags, []);
+    if (!Array.isArray(tags) || !tags.length) continue;
+    const filtered = tags.filter(t => String(t || '').trim().toLowerCase() !== targetKey);
+    if (filtered.length !== tags.length) {
+      stmts.updateOutfitTags.run(JSON.stringify(filtered), row.id);
+      updatedOutfits += 1;
+    }
+  }
+
+  const hidden = getHiddenOutfitTags();
+  if (DEFAULT_OUTFIT_TAG_KEYS.has(targetKey) && !hidden.includes(targetKey)) {
+    hidden.push(targetKey);
+    saveHiddenOutfitTags(hidden);
+  }
+
+  return { updatedOutfits, hidden };
+});
+
+app.delete('/api/outfit-categories/:name', (req, res) => {
+  const cleanName = sanitizeString(req.params.name, 40);
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Valid category name is required' });
+  }
+  const targetKey = cleanName.toLowerCase();
+  const { updatedOutfits, hidden } = deleteOutfitCategoryTx(targetKey);
+  res.json({
+    deleted: true,
+    name: cleanName,
+    updated_outfits: updatedOutfits,
+    hidden_outfit_tags: hidden
+  });
 });
 
 // Real-life outfit photo gallery & bidirectional item/outfit tagging
