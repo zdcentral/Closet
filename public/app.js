@@ -169,7 +169,7 @@
     ? document.documentElement.dataset.theme
     : 'rosewater';
 
-  let state = { avatar: null, avatars: emptyAvatars(), theme: currentTheme, items: [], outfits: [] };
+  let state = { avatar: null, avatars: emptyAvatars(), theme: currentTheme, hidden_outfit_tags: [], items: [], outfits: [] };
   const itemsById = new Map();
   let equipped = emptyEquipped();
   let modalOutfitSlots = emptyEquipped();
@@ -177,6 +177,9 @@
   let activeOutfitTagFilter = '';
   let modalSelectedTags = new Set();
   let sessionCustomTags = [];
+  let isEditingOutfitTags = false;
+  let stagedOutfitPhotoFile = null;
+  let stagedOutfitPhotoUrl = null;
   let styleFiltersOpen = true;
   let fitBodyOpen = true;
   let fitMode = false;
@@ -307,6 +310,10 @@
   }
 
   function getAllOutfitTags() {
+    const hidden = new Set(
+      (Array.isArray(state.hidden_outfit_tags) ? state.hidden_outfit_tags : [])
+        .map(t => String(t || '').trim().toLowerCase())
+    );
     const tagMap = new Map();
     const addTag = (t) => {
       const clean = String(t || '').trim();
@@ -314,7 +321,9 @@
       const key = clean.toLowerCase();
       if (!tagMap.has(key)) tagMap.set(key, clean);
     };
-    DEFAULT_OUTFIT_TAGS.forEach(addTag);
+    DEFAULT_OUTFIT_TAGS.forEach(t => {
+      if (!hidden.has(t.toLowerCase())) addTag(t);
+    });
     state.outfits.forEach(o => (o.tags || []).forEach(addTag));
     sessionCustomTags.forEach(addTag);
     modalSelectedTags.forEach(addTag);
@@ -1123,8 +1132,12 @@
       }
 
       state = data;
+      state.hidden_outfit_tags = Array.isArray(data.hidden_outfit_tags) ? data.hidden_outfit_tags : [];
       state.avatars = normalizeAvatarsState(data);
       state.avatar = state.avatars.base;
+      if (activeOutfitTagFilter && !getAllOutfitTags().some(t => t.toLowerCase() === activeOutfitTagFilter.toLowerCase())) {
+        activeOutfitTagFilter = '';
+      }
       if (data.theme) {
         const settingsOpen = !$('settingsModal').classList.contains('hidden');
         applyTheme(data.theme, { renderPalette: settingsOpen });
@@ -2601,13 +2614,88 @@
     list.scrollTop = prevScrollTop;
   }
 
+  function updateEditOutfitTagsButton() {
+    const btn = $('editOutfitTagsBtn');
+    if (!btn) return;
+    if (isEditingOutfitTags) {
+      btn.className = 'icon-btn bg-berry hover:bg-berryDark text-onAccent border border-berry text-xs font-medium px-2.5 py-1.5 rounded-xl transition shrink-0';
+      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Done</span>';
+    } else {
+      btn.className = 'icon-btn bg-linen hover:bg-berrySoft text-espresso hover:text-berry border border-sand hover:border-berryEdge text-xs font-medium px-2.5 py-1.5 rounded-xl transition shrink-0';
+      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u270E</span><span>Edit Categories</span>';
+    }
+  }
+
+  async function deleteOutfitCategory(tagName) {
+    if (!confirm(`Delete category "${tagName}"? Saved outfits will keep all their items and just lose this tag.`)) {
+      return;
+    }
+    const targetKey = String(tagName || '').trim().toLowerCase();
+    try {
+      const data = await apiFetch(`/api/outfit-categories/${encodeURIComponent(tagName)}`, {
+        method: 'DELETE'
+      });
+      state.hidden_outfit_tags = Array.isArray(data.hidden_outfit_tags)
+        ? data.hidden_outfit_tags
+        : state.hidden_outfit_tags;
+      state.outfits = state.outfits.map(o => ({
+        ...o,
+        tags: (o.tags || []).filter(t => String(t || '').trim().toLowerCase() !== targetKey)
+      }));
+      sessionCustomTags = sessionCustomTags.filter(t => String(t || '').trim().toLowerCase() !== targetKey);
+      for (const t of Array.from(modalSelectedTags)) {
+        if (String(t || '').trim().toLowerCase() === targetKey) {
+          modalSelectedTags.delete(t);
+        }
+      }
+      if (activeOutfitTagFilter && activeOutfitTagFilter.toLowerCase() === targetKey) {
+        activeOutfitTagFilter = '';
+      }
+      if (getAllOutfitTags().length === 0) {
+        isEditingOutfitTags = false;
+      }
+      renderOutfitModalTags();
+      renderOutfits();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
   function renderOutfitModalTags() {
+    updateEditOutfitTagsButton();
     const container = $('outfitModalTagChips');
     const frag = document.createDocumentFragment();
     const allTags = getAllOutfitTags();
 
+    if (!allTags.length) {
+      const empty = document.createElement('span');
+      empty.className = 'text-xs text-taupe/80';
+      empty.textContent = 'No categories yet — add one below.';
+      frag.appendChild(empty);
+      container.replaceChildren(frag);
+      return;
+    }
+
     allTags.forEach(tag => {
       const isSelected = Array.from(modalSelectedTags).some(t => t.toLowerCase() === tag.toLowerCase());
+      if (isEditingOutfitTags) {
+        const chip = document.createElement('span');
+        chip.className = 'inline-flex items-center gap-1 text-xs font-medium pl-3 pr-1.5 py-1 rounded-full border bg-cream text-espresso border-berryEdge';
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = tag;
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'slot-step-btn w-5 h-5 rounded-full text-taupe hover:text-onAccent hover:bg-berry transition';
+        delBtn.title = `Delete category "${tag}"`;
+        delBtn.setAttribute('aria-label', `Delete category ${tag}`);
+        delBtn.innerHTML = '<span class="ui-icon text-xs" aria-hidden="true">\u00D7</span>';
+        delBtn.onclick = () => deleteOutfitCategory(tag);
+        chip.appendChild(labelSpan);
+        chip.appendChild(delBtn);
+        frag.appendChild(chip);
+        return;
+      }
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `text-xs font-medium px-3 py-1 rounded-full border transition ${
@@ -2743,7 +2831,11 @@
     const input = $('customOutfitTagInput');
     const val = input.value.trim();
     if (!val) return;
-    const existing = getAllOutfitTags().find(t => t.toLowerCase() === val.toLowerCase());
+    const lower = val.toLowerCase();
+    if (Array.isArray(state.hidden_outfit_tags)) {
+      state.hidden_outfit_tags = state.hidden_outfit_tags.filter(t => String(t).toLowerCase() !== lower);
+    }
+    const existing = getAllOutfitTags().find(t => t.toLowerCase() === lower);
     const tagToUse = existing || val;
     if (!existing) sessionCustomTags.push(tagToUse);
     modalSelectedTags.add(tagToUse);
@@ -2751,40 +2843,129 @@
     renderOutfitModalTags();
   }
 
+  function clearStagedOutfitPhoto() {
+    if (stagedOutfitPhotoUrl) {
+      URL.revokeObjectURL(stagedOutfitPhotoUrl);
+      stagedOutfitPhotoUrl = null;
+    }
+    stagedOutfitPhotoFile = null;
+    const input = $('stagedOutfitPhotoInput');
+    if (input) input.value = '';
+  }
+
+  function renderStagedOutfitPhotoRow() {
+    const thumbWrap = $('outfitModalPhotoThumbWrap');
+    const thumbImg = $('outfitModalPhotoThumb');
+    const countEl = $('outfitModalPhotosCount');
+    const viewBtn = $('outfitModalViewPhotosBtn');
+    const clearBtn = $('outfitModalClearStagedPhotoBtn');
+    const addBtn = $('outfitModalAddPhotoBtn');
+
+    viewBtn.classList.add('hidden');
+    if (stagedOutfitPhotoFile && stagedOutfitPhotoUrl) {
+      thumbImg.src = stagedOutfitPhotoUrl;
+      thumbWrap.classList.remove('hidden');
+      countEl.textContent = stagedOutfitPhotoFile.name || 'Photo ready to upload';
+      clearBtn.classList.remove('hidden');
+      addBtn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u25EB</span><span>Change</span>';
+    } else {
+      thumbImg.src = '';
+      thumbWrap.classList.add('hidden');
+      countEl.textContent = 'Optional — attach a photo';
+      clearBtn.classList.add('hidden');
+      addBtn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u25EB</span><span>+ Photo</span>';
+    }
+  }
+
+  function renderEditOutfitPhotosRow(outfit) {
+    const thumbWrap = $('outfitModalPhotoThumbWrap');
+    const thumbImg = $('outfitModalPhotoThumb');
+    const countEl = $('outfitModalPhotosCount');
+    const viewBtn = $('outfitModalViewPhotosBtn');
+    const clearBtn = $('outfitModalClearStagedPhotoBtn');
+    const addBtn = $('outfitModalAddPhotoBtn');
+
+    const photoCount = Number(outfit.photo_count || 0);
+    const thumbSrc = outfit.photo_thumb ? safeUploadUrl(outfit.photo_thumb) : '';
+
+    clearBtn.classList.add('hidden');
+    addBtn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u25EB</span><span>+ Photo</span>';
+    countEl.textContent = photoCount > 0
+      ? `${photoCount} linked ${photoCount === 1 ? 'photo' : 'photos'}`
+      : 'No photos linked yet';
+    viewBtn.classList.toggle('hidden', photoCount === 0);
+
+    if (photoCount > 0 && thumbSrc) {
+      thumbImg.src = thumbSrc;
+      thumbWrap.classList.remove('hidden');
+    } else {
+      thumbImg.src = '';
+      thumbWrap.classList.add('hidden');
+    }
+  }
+
+  function closeOutfitModal() {
+    isEditingOutfitTags = false;
+    clearStagedOutfitPhoto();
+    $('outfitModal').classList.add('hidden');
+  }
+
   function openSaveOutfitModal() {
     const { item_ids } = slotsToPayload(equipped);
     if (!item_ids.length) return alert('Equip at least one item on your avatar first.');
+    isEditingOutfitTags = false;
+    clearStagedOutfitPhoto();
     $('outfitForm').reset();
     $('editOutfitId').value = '';
     $('outfitModalTitle').textContent = 'Save Outfit';
-    $('outfitModalPhotosRow').classList.add('hidden');
+    $('saveOutfitSubmitBtn').textContent = 'Save Outfit';
+    $('saveOutfitSubmitBtn').disabled = false;
     modalSelectedTags = new Set();
+
+    renderStagedOutfitPhotoRow();
+    $('outfitModalViewPhotosBtn').onclick = null;
+    $('outfitModalClearStagedPhotoBtn').onclick = () => {
+      clearStagedOutfitPhoto();
+      renderStagedOutfitPhotoRow();
+    };
+    $('outfitModalAddPhotoBtn').onclick = () => {
+      $('stagedOutfitPhotoInput').click();
+    };
+
     renderOutfitModalTags();
     renderOutfitSlotSelects(equipped);
     $('outfitModal').classList.remove('hidden');
   }
 
   function openEditOutfitModal(outfit) {
+    isEditingOutfitTags = false;
+    clearStagedOutfitPhoto();
     $('outfitForm').reset();
     $('editOutfitId').value = outfit.id;
     $('outfitModalTitle').textContent = 'Edit Outfit';
+    $('saveOutfitSubmitBtn').textContent = 'Save Outfit';
+    $('saveOutfitSubmitBtn').disabled = false;
     $('outfitName').value = outfit.name;
     $('outfitNotes').value = outfit.notes || '';
     modalSelectedTags = new Set(outfit.tags || []);
 
-    const photoCount = Number(outfit.photo_count || 0);
-    $('outfitModalPhotosRow').classList.remove('hidden');
-    $('outfitModalPhotosCount').textContent = photoCount > 0
-      ? `${photoCount} linked ${photoCount === 1 ? 'photo' : 'photos'}`
-      : 'No photos linked yet';
-    $('outfitModalViewPhotosBtn').classList.toggle('hidden', photoCount === 0);
+    const refreshRow = () => {
+      const fresh = state.outfits.find(o => o.id === outfit.id) || outfit;
+      renderEditOutfitPhotosRow(fresh);
+    };
+    renderEditOutfitPhotosRow(outfit);
+    $('outfitModalClearStagedPhotoBtn').onclick = null;
     $('outfitModalViewPhotosBtn').onclick = () => {
-      $('outfitModal').classList.add('hidden');
-      openOutfitPhotosLightbox(outfit);
+      const fresh = state.outfits.find(o => o.id === outfit.id) || outfit;
+      openOutfitPhotosLightbox(fresh, { onMutated: refreshRow });
     };
     $('outfitModalAddPhotoBtn').onclick = () => {
-      $('outfitModal').classList.add('hidden');
-      openPhotoModal({ outfitId: outfit.id });
+      const currentModalItemIds = slotsToPayload(modalOutfitSlots).item_ids;
+      openPhotoModal({
+        outfitId: outfit.id,
+        precheckItemIds: currentModalItemIds,
+        onSaved: refreshRow
+      });
     };
 
     const slotState = normalizeSlotsObject(outfit.slots, outfit.item_ids);
@@ -3555,16 +3736,31 @@
 
   // Modal triggers
   $('closetAddItemBtn').onclick = openAddItemModal;
-  $('inlineSaveOutfitBtn').onclick = openSaveOutfitModal;
   $('cycleSaveOutfitBtn').onclick = openSaveOutfitModal;
 
   $('addCustomOutfitTagBtn').onclick = addCustomOutfitTag;
+  $('editOutfitTagsBtn').onclick = () => {
+    isEditingOutfitTags = !isEditingOutfitTags;
+    renderOutfitModalTags();
+  };
   $('customOutfitTagInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       addCustomOutfitTag();
     }
   });
+
+  $('stagedOutfitPhotoInput').onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (stagedOutfitPhotoUrl) {
+      URL.revokeObjectURL(stagedOutfitPhotoUrl);
+      stagedOutfitPhotoUrl = null;
+    }
+    stagedOutfitPhotoFile = file;
+    stagedOutfitPhotoUrl = URL.createObjectURL(file);
+    renderStagedOutfitPhotoRow();
+  };
 
   $('syncOutfitFromAvatarBtn').onclick = () => {
     renderOutfitSlotSelects(equipped);
@@ -3622,7 +3818,10 @@
     }
   };
 
-  $('closeOutfitModalBtn').onclick = () => $('outfitModal').classList.add('hidden');
+  $('closeOutfitModalBtn').onclick = closeOutfitModal;
+  $('outfitModal').addEventListener('click', (e) => {
+    if (e.target === $('outfitModal')) closeOutfitModal();
+  });
 
   $('outfitForm').onsubmit = async (e) => {
     e.preventDefault();
@@ -3639,6 +3838,10 @@
       item_ids
     };
 
+    const submitBtn = $('saveOutfitSubmitBtn');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Saving...';
+
     try {
       if (editId) {
         const updated = await apiFetch(`/api/outfits/${editId}`, {
@@ -3647,19 +3850,42 @@
           body: JSON.stringify(payload)
         });
         state.outfits = state.outfits.map(o => o.id === updated.id ? updated : o);
+        closeOutfitModal();
+        renderOutfits();
       } else {
+        const photoToUpload = stagedOutfitPhotoFile;
         const created = await apiFetch('/api/outfits', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
         state.outfits.unshift(created);
-      }
 
-      $('outfitModal').classList.add('hidden');
-      renderOutfits();
+        if (photoToUpload) {
+          submitBtn.textContent = 'Uploading photo...';
+          try {
+            const resized = await resizePhotoForUpload(photoToUpload, 1400, 0.82);
+            const fd = new FormData();
+            fd.append('image', resized, resized.name || 'outfit-photo.jpg');
+            fd.append('outfit_id', String(created.id));
+            await apiFetch('/api/photos', { method: 'POST', body: fd });
+            closeOutfitModal();
+            await loadState();
+          } catch (photoErr) {
+            closeOutfitModal();
+            renderOutfits();
+            alert(`Outfit saved, but photo upload failed: ${photoErr.message}`);
+          }
+        } else {
+          closeOutfitModal();
+          renderOutfits();
+        }
+      }
     } catch (err) {
       alert(err.message);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Save Outfit';
     }
   };
 
@@ -3927,7 +4153,7 @@
     } else {
       photoModalSelectedIds = new Set((precheckItemIds || []).filter(id => Boolean(getItemById(id))));
       populatePhotoOutfitSelect(outfitId);
-      if (outfitId) {
+      if (outfitId && photoModalSelectedIds.size === 0) {
         applyOutfitItemsToPhotoPicker(outfitId);
       }
       $('photoNoteInput').value = '';
@@ -4001,16 +4227,16 @@
     }
   }
 
-  async function openOutfitPhotosLightbox(outfit) {
+  async function openOutfitPhotosLightbox(outfit, { onMutated = null } = {}) {
     try {
       const photos = await apiFetch(`/api/photos?outfit_id=${encodeURIComponent(outfit.id)}`);
       if (!photos.length) {
-        openPhotoModal({ outfitId: outfit.id });
+        openPhotoModal({ outfitId: outfit.id, onSaved: onMutated });
         return;
       }
       openPhotoLightbox(photos, 0, {
         title: outfit.name,
-        onMutated: null
+        onMutated
       });
     } catch (err) {
       alert(err.message);
@@ -4099,7 +4325,7 @@
   }
 
   // Photo modal & lightbox event listeners
-  $('inlineAddPhotoBtn').onclick = () => openPhotoModal();
+  $('closetAddPhotoBtn').onclick = () => openPhotoModal();
   $('closePhotoModalBtn').onclick = closePhotoModal;
   $('photoModal').addEventListener('click', (e) => {
     if (e.target === $('photoModal')) closePhotoModal();
