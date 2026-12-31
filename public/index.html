@@ -24,20 +24,20 @@
       <!-- 3 Main Tabs -->
       <nav class="flex items-center bg-linen p-1 rounded-full border border-sand">
         <button data-tab="outfits" class="tab-btn px-4 py-1.5 rounded-full text-sm font-medium transition">
-          ✨ Outfits
+          <span class="ui-icon" aria-hidden="true">&#x2726;</span> Outfits
         </button>
         <button data-tab="style" class="tab-btn px-4 py-1.5 rounded-full text-sm font-medium transition">
-          👗 Cycle
+          <span class="ui-icon" aria-hidden="true">&#x21BB;</span> Cycle
         </button>
         <button data-tab="closet" class="tab-btn px-4 py-1.5 rounded-full text-sm font-medium transition">
-          🗂️ Closet
+          <span class="ui-icon" aria-hidden="true">&#x229E;</span> Closet
         </button>
       </nav>
 
       <!-- Right Controls: Minimal Weather Pill + Settings -->
       <div class="flex items-center gap-2">
         <button id="weatherPill" type="button" title="Weather settings" class="hidden items-center gap-1.5 bg-linen/80 hover:bg-linen border border-sand text-xs text-taupe px-3 py-1 rounded-full whitespace-nowrap transition">
-          <span id="weatherIcon" aria-hidden="true"></span>
+          <span id="weatherIcon" class="ui-icon" aria-hidden="true"></span>
           <span id="weatherCurrentTemp" class="font-semibold text-espresso"></span>
           <span class="opacity-45" aria-hidden="true">·</span>
           <span id="weatherHighLow"></span>
@@ -49,10 +49,7 @@
 
         <!-- Subtle Settings Trigger (Avatar & Weather live here) -->
         <button id="openSettingsBtn" title="Settings" aria-label="Settings" class="w-9 h-9 rounded-full flex items-center justify-center text-taupe/70 hover:text-berry hover:bg-berrySoft/60 transition shrink-0">
-          <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-          </svg>
+          <span class="ui-icon text-base" aria-hidden="true">&#x2699;&#xFE0E;</span>
         </button>
       </div>
     </div>
@@ -71,8 +68,8 @@
           <img id="avatarGhostImg" src="" alt="" class="hidden absolute inset-0 w-full h-full object-contain pointer-events-none select-none opacity-25 z-0" />
           <canvas id="avatarCanvas" width="720" height="1280" class="hidden absolute inset-0 w-full h-full pointer-events-none z-[5]"></canvas>
           <div id="avatarPlaceholder" class="text-center p-8 text-taupe text-sm">
-            <div class="text-4xl mb-2">🧍</div>
-            No avatar set
+            <div class="ui-icon text-3xl mb-2 opacity-50" aria-hidden="true">&#x25CC;</div>
+            <div>No avatar set</div>
           </div>
           <canvas id="clothingCanvas" width="720" height="1280" class="absolute inset-0 w-full h-full pointer-events-none z-10"></canvas>
           <div id="fitOverlay" class="hidden absolute inset-0 z-20"></div>
@@ -84,7 +81,7 @@
             Adjust Fit: OFF
           </button>
           <button id="clearStageBtn" class="px-2.5 py-1 rounded-full hover:text-berry hover:bg-berrySoft/50 transition font-medium">
-            ✕ Clear Avatar
+            <span class="ui-icon" aria-hidden="true">&times;</span> Clear Avatar
           </button>
         </div>
       </section>
@@ -107,18 +104,18 @@
             <div id="fitLayerChips" class="flex flex-wrap gap-1.5"></div>
 
             <div id="fitTools" class="hidden space-y-3.5 pt-1">
-              <!-- Sub-mode toggle: Box | Warp | Avatar | (+ Mask Shirt for Outerwear) -->
+              <!-- Sub-mode toggle: Box | Warp | Avatar | (+ Mask Under for Overshirt/Outerwear) -->
               <div id="fitSubModeBar" class="grid grid-cols-3 gap-1 bg-linen p-1 rounded-xl border border-sand">
-                <button id="modeBoxBtn" class="text-xs font-medium py-1.5 rounded-lg transition">⬜ Box</button>
-                <button id="modeWarpBtn" class="text-xs font-medium py-1.5 rounded-lg transition">🕸️ Warp</button>
-                <button id="modeEraseBtn" class="text-xs font-medium py-1.5 rounded-lg transition">🧽 Avatar</button>
-                <button id="modeMaskUnderBtn" class="hidden text-xs font-medium py-1.5 rounded-lg transition">👕 Mask Shirt</button>
+                <button id="modeBoxBtn" class="text-xs font-medium py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">&#x25A1;</span> Box</button>
+                <button id="modeWarpBtn" class="text-xs font-medium py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">&#x25C8;</span> Warp</button>
+                <button id="modeEraseBtn" class="text-xs font-medium py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">&#x25CC;</span> Avatar</button>
+                <button id="modeMaskUnderBtn" class="hidden text-xs font-medium py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">&#x25EB;</span> Mask Under</button>
               </div>
 
-              <!-- 🔄 Single-Item Rotation -->
+              <!-- Single-Item Rotation -->
               <div id="itemRotationRow" class="bg-cream border border-sand rounded-xl p-3 space-y-1">
                 <div class="flex items-center justify-between text-xs text-espresso">
-                  <span>🔄 Rotation</span>
+                  <span><span class="ui-icon" aria-hidden="true">&#x21BB;</span> Rotation</span>
                   <div class="flex items-center gap-2">
                     <span id="itemRotVal" class="text-taupe">0°</span>
                     <button id="resetItemRotBtn" type="button" class="text-[11px] text-berry hover:underline">Reset</button>
@@ -129,11 +126,11 @@
 
               <!-- Pair / Mirror Mode (ONLY visible for shoes and accessories) -->
               <div id="pairModeSection" class="hidden space-y-2.5 bg-cream border border-sand rounded-xl p-3">
-                <div id="pairModeTitle" class="text-[11px] font-semibold uppercase tracking-wider text-taupe">🪞 Pair Mode</div>
+                <div id="pairModeTitle" class="text-[11px] font-semibold uppercase tracking-wider text-taupe"><span class="ui-icon" aria-hidden="true">&#x29C9;</span> Pair Mode</div>
                 <div class="grid grid-cols-3 gap-1.5">
                   <button id="pairSingleBtn" class="text-xs font-medium py-1.5 rounded-lg transition">Single</button>
-                  <button id="pairSplitBtn" class="text-xs font-medium py-1.5 rounded-lg transition">✂️ Split L/R</button>
-                  <button id="pairMirrorBtn" class="text-xs font-medium py-1.5 rounded-lg transition">🪞 Clone 1→2</button>
+                  <button id="pairSplitBtn" class="text-xs font-medium py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">&#x29C9;</span> Split L/R</button>
+                  <button id="pairMirrorBtn" class="text-xs font-medium py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">&#x21C4;</span> Clone 1→2</button>
                 </div>
 
                 <div id="pairActiveControls" class="hidden space-y-2.5 pt-2 border-t border-sand">
@@ -143,14 +140,14 @@
                   </div>
                   <div id="splitLineRow">
                     <label class="flex justify-between text-xs text-espresso mb-0.5">
-                      <span>✂️ Split Line</span>
+                      <span><span class="ui-icon" aria-hidden="true">&#x29C9;</span> Split Line</span>
                       <span id="splitLineVal" class="text-taupe">50%</span>
                     </label>
                     <input id="splitLineSlider" type="range" min="20" max="80" step="1" value="50" class="w-full" />
                   </div>
                   <div>
                     <label class="flex justify-between text-xs text-espresso mb-0.5">
-                      <span>🔄 Rotation (<span id="rotSideLabel">Left</span>)</span>
+                      <span><span class="ui-icon" aria-hidden="true">&#x21BB;</span> Rotation (<span id="rotSideLabel">Left</span>)</span>
                       <span id="pieceRotVal" class="text-taupe">0°</span>
                     </label>
                     <input id="pieceRotSlider" type="range" min="-45" max="45" step="1" value="0" class="w-full" />
@@ -160,7 +157,7 @@
 
               <!-- Shared Mirror toggle -->
               <div id="mirrorControlRow" class="hidden flex items-center justify-between bg-cream border border-sand rounded-xl px-3.5 py-2">
-                <span class="text-xs font-medium text-espresso">🪞 Mirror Left / Right</span>
+                <span class="text-xs font-medium text-espresso"><span class="ui-icon" aria-hidden="true">&#x21C4;</span> Mirror Left / Right</span>
                 <button id="toggleMirrorBtn" class="text-xs font-semibold px-3 py-1 rounded-full transition">ON</button>
               </div>
 
@@ -168,17 +165,17 @@
               <div id="eraserControls" class="hidden space-y-2.5 bg-berrySoft/40 border border-berryEdge rounded-xl p-3">
                 <div>
                   <label class="flex justify-between text-xs text-espresso mb-0.5">
-                    <span>🧽 Brush Size</span>
+                    <span><span class="ui-icon" aria-hidden="true">&#x25CB;</span> Brush Size</span>
                     <span id="brushSizeVal" class="text-taupe">3.5%</span>
                   </label>
                   <input id="brushSizeSlider" type="range" min="1" max="12" step="0.5" value="3.5" class="w-full" />
                 </div>
                 <div class="flex gap-2">
                   <button id="undoEraseBtn" class="flex-1 bg-ivory hover:bg-linen text-espresso text-xs font-medium py-1.5 rounded-lg border border-sand transition">
-                    ↩ Undo Stroke
+                    <span class="ui-icon" aria-hidden="true">&#x21A9;&#xFE0E;</span> Undo Stroke
                   </button>
                   <button id="clearEraseBtn" class="flex-1 bg-ivory hover:bg-berrySoft text-berry text-xs font-medium py-1.5 rounded-lg border border-berryEdge transition">
-                    🗑️ Clear Mask
+                    <span class="ui-icon" aria-hidden="true">&times;</span> Clear Mask
                   </button>
                 </div>
               </div>
@@ -194,15 +191,15 @@
 
               <div id="resetRow" class="flex gap-2">
                 <button id="resetWarpBtn" class="flex-1 bg-linen hover:bg-sand/70 text-espresso text-xs font-medium py-1.5 rounded-lg border border-sand transition">
-                  ↺ Reset Warp
+                  <span class="ui-icon" aria-hidden="true">&#x21BA;</span> Reset Warp
                 </button>
                 <button id="resetAspectBtn" class="flex-1 bg-linen hover:bg-sand/70 text-espresso text-xs font-medium py-1.5 rounded-lg border border-sand transition">
-                  ↺ Reset Ratio
+                  <span class="ui-icon" aria-hidden="true">&#x21BA;</span> Reset Ratio
                 </button>
               </div>
 
               <button id="saveFitBtn" class="w-full bg-berry hover:bg-berryDark text-ivory text-sm font-medium py-2 rounded-xl shadow-sm transition">
-                💾 Save Item Position
+                <span class="ui-icon" aria-hidden="true">&#x2713;</span> Save Item Position
               </button>
             </div>
           </div>
@@ -326,7 +323,7 @@
     <div class="bg-ivory border border-sand rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="font-serif text-xl font-semibold text-espresso">Settings</h3>
-        <button type="button" id="closeSettingsModalBtn" class="text-taupe hover:text-berry text-lg">✕</button>
+        <button type="button" id="closeSettingsModalBtn" class="text-taupe hover:text-berry text-lg"><span class="ui-icon" aria-hidden="true">&times;</span></button>
       </div>
 
       <!-- Change Avatar (4-State Dynamic Switcher) -->
@@ -349,7 +346,7 @@
         </div>
         <div class="flex items-center gap-2">
           <button type="button" id="openWeatherLocationBtn" class="flex-1 text-center bg-ivory hover:bg-berrySoft text-berry border border-berryEdge text-xs font-medium px-3 py-2 rounded-xl transition">
-            📍 Update Location
+            <span class="ui-icon" aria-hidden="true">&#x2316;</span> Update Location
           </button>
           <button type="button" id="clearWeatherBtn" class="hidden text-xs font-medium text-taupe hover:text-berry bg-ivory hover:bg-berrySoft border border-sand hover:border-berryEdge px-3 py-2 rounded-xl transition shrink-0">
             Clear
@@ -365,7 +362,7 @@
     <form id="weatherForm" class="bg-ivory border border-sand rounded-2xl max-w-sm w-full p-6 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="font-serif text-xl font-semibold text-espresso">Weather Location</h3>
-        <button type="button" id="closeWeatherLocationModalBtn" class="text-taupe hover:text-berry text-lg">✕</button>
+        <button type="button" id="closeWeatherLocationModalBtn" class="text-taupe hover:text-berry text-lg"><span class="ui-icon" aria-hidden="true">&times;</span></button>
       </div>
       <div>
         <label for="weatherLocationInput" class="block text-xs font-medium text-taupe mb-1">Address, City, or ZIP</label>
@@ -388,7 +385,7 @@
     <form id="itemForm" class="bg-ivory border border-sand rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 id="itemModalTitle" class="font-serif text-xl font-semibold text-espresso">Add Clothing Item</h3>
-        <button type="button" id="closeItemModalBtn" class="text-taupe hover:text-berry text-lg">✕</button>
+        <button type="button" id="closeItemModalBtn" class="text-taupe hover:text-berry text-lg"><span class="ui-icon" aria-hidden="true">&times;</span></button>
       </div>
       <input type="hidden" id="editItemId" />
       <div id="imageUploadRow">
@@ -444,7 +441,7 @@
     <form id="outfitForm" class="bg-ivory border border-sand rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 id="outfitModalTitle" class="font-serif text-xl font-semibold text-espresso">Save Outfit</h3>
-        <button type="button" id="closeOutfitModalBtn" class="text-taupe hover:text-berry text-lg">✕</button>
+        <button type="button" id="closeOutfitModalBtn" class="text-taupe hover:text-berry text-lg"><span class="ui-icon" aria-hidden="true">&times;</span></button>
       </div>
       <input type="hidden" id="editOutfitId" />
 
