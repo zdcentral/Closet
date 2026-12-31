@@ -24,6 +24,7 @@ const db = new Database(path.join(DATA_DIR, 'closet.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
 db.pragma('busy_timeout = 5000');
+db.pragma('foreign_keys = ON');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS settings (
@@ -67,8 +68,25 @@ db.exec(`
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS outfit_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    outfit_id INTEGER DEFAULT NULL REFERENCES outfits(id) ON DELETE SET NULL,
+    note TEXT DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
+  CREATE TABLE IF NOT EXISTS photo_items (
+    photo_id INTEGER NOT NULL REFERENCES outfit_photos(id) ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    UNIQUE(photo_id, item_id)
+  );
+
   CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_outfits_created_at ON outfits(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_outfit_photos_created_at ON outfit_photos(created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_outfit_photos_outfit_id ON outfit_photos(outfit_id);
+  CREATE INDEX IF NOT EXISTS idx_photo_items_item_id ON photo_items(item_id);
 `);
 
 // Safe migrations for existing databases
@@ -143,7 +161,63 @@ const stmts = {
     SET name = ?, item_ids = ?, slots = ?, tags = ?, notes = ?
     WHERE id = ?
   `),
-  deleteOutfit: db.prepare('DELETE FROM outfits WHERE id = ?')
+  deleteOutfit: db.prepare('DELETE FROM outfits WHERE id = ?'),
+  listPhotos: db.prepare(`
+    SELECT p.*, o.name AS outfit_name
+    FROM outfit_photos p
+    LEFT JOIN outfits o ON o.id = p.outfit_id
+    ORDER BY p.created_at DESC, p.id DESC
+  `),
+  listPhotosByOutfit: db.prepare(`
+    SELECT p.*, o.name AS outfit_name
+    FROM outfit_photos p
+    LEFT JOIN outfits o ON o.id = p.outfit_id
+    WHERE p.outfit_id = ?
+    ORDER BY p.created_at DESC, p.id DESC
+  `),
+  listPhotosByItem: db.prepare(`
+    SELECT p.*, o.name AS outfit_name
+    FROM outfit_photos p
+    INNER JOIN photo_items pi ON pi.photo_id = p.id
+    LEFT JOIN outfits o ON o.id = p.outfit_id
+    WHERE pi.item_id = ?
+    ORDER BY p.created_at DESC, p.id DESC
+  `),
+  listPhotosByOutfitAndItem: db.prepare(`
+    SELECT p.*, o.name AS outfit_name
+    FROM outfit_photos p
+    INNER JOIN photo_items pi ON pi.photo_id = p.id
+    LEFT JOIN outfits o ON o.id = p.outfit_id
+    WHERE p.outfit_id = ? AND pi.item_id = ?
+    ORDER BY p.created_at DESC, p.id DESC
+  `),
+  getPhotoById: db.prepare(`
+    SELECT p.*, o.name AS outfit_name
+    FROM outfit_photos p
+    LEFT JOIN outfits o ON o.id = p.outfit_id
+    WHERE p.id = ?
+  `),
+  insertPhoto: db.prepare(`
+    INSERT INTO outfit_photos (filename, outfit_id, note)
+    VALUES (?, ?, ?)
+  `),
+  updatePhoto: db.prepare(`
+    UPDATE outfit_photos
+    SET outfit_id = ?, note = ?
+    WHERE id = ?
+  `),
+  deletePhoto: db.prepare('DELETE FROM outfit_photos WHERE id = ?'),
+  listAllPhotoItems: db.prepare('SELECT photo_id, item_id FROM photo_items ORDER BY rowid ASC'),
+  listPhotoItemsByPhoto: db.prepare('SELECT item_id FROM photo_items WHERE photo_id = ? ORDER BY rowid ASC'),
+  insertPhotoItem: db.prepare('INSERT OR IGNORE INTO photo_items (photo_id, item_id) VALUES (?, ?)'),
+  deletePhotoItemsByPhoto: db.prepare('DELETE FROM photo_items WHERE photo_id = ?'),
+  countPhotosByItem: db.prepare('SELECT item_id, COUNT(*) AS cnt FROM photo_items GROUP BY item_id'),
+  listOutfitPhotoSummaries: db.prepare(`
+    SELECT id, filename, outfit_id
+    FROM outfit_photos
+    WHERE outfit_id IS NOT NULL
+    ORDER BY created_at DESC, id DESC
+  `)
 };
 
 const CATEGORY_DEFAULTS = {
@@ -580,7 +654,7 @@ function validateSplitConfig(raw) {
   };
 }
 
-async function processAndSaveImage(buffer, prefix, { makeThumb = false } = {}) {
+async function processAndSaveImage(buffer, prefix, { makeThumb = false, maxDim = FULL_IMAGE_MAX_DIM } = {}) {
   let metadata;
   try {
     metadata = await sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
@@ -605,12 +679,12 @@ async function processAndSaveImage(buffer, prefix, { makeThumb = false } = {}) {
   await pipeline
     .clone()
     .resize({
-      width: FULL_IMAGE_MAX_DIM,
-      height: FULL_IMAGE_MAX_DIM,
+      width: maxDim,
+      height: maxDim,
       fit: 'inside',
       withoutEnlargement: true
     })
-    .webp({ quality: 88, alphaQuality: 95 })
+    .webp({ quality: 86, alphaQuality: 95 })
     .toFile(fullDest);
 
   let thumbPath = null;
@@ -738,9 +812,36 @@ function getSavedTheme() {
 
 app.get('/api/state', (req, res) => {
   const avatars = getAvatarsState();
-  const items = stmts.listItems.all().map(parseItem);
+  const itemPhotoCounts = new Map();
+  for (const row of stmts.countPhotosByItem.all()) {
+    itemPhotoCounts.set(row.item_id, row.cnt);
+  }
+  const outfitPhotoMeta = new Map();
+  for (const row of stmts.listOutfitPhotoSummaries.all()) {
+    const existing = outfitPhotoMeta.get(row.outfit_id);
+    if (!existing) {
+      outfitPhotoMeta.set(row.outfit_id, {
+        count: 1,
+        thumb: `/uploads/${path.basename(row.filename)}`
+      });
+    } else {
+      existing.count += 1;
+    }
+  }
+
+  const items = stmts.listItems.all().map(row => ({
+    ...parseItem(row),
+    photo_count: itemPhotoCounts.get(row.id) || 0
+  }));
   const itemsMap = new Map(items.map(i => [i.id, i]));
-  const outfits = stmts.listOutfits.all().map(row => parseOutfit(row, itemsMap));
+  const outfits = stmts.listOutfits.all().map(row => {
+    const meta = outfitPhotoMeta.get(row.id);
+    return {
+      ...parseOutfit(row, itemsMap),
+      photo_count: meta ? meta.count : 0,
+      photo_thumb: meta ? meta.thumb : null
+    };
+  });
   res.json({
     avatar: avatars.base,
     avatars,
@@ -1068,6 +1169,250 @@ app.delete('/api/outfits/:id', (req, res) => {
 
   stmts.deleteOutfit.run(id);
   res.json({ deleted: true });
+});
+
+// Real-life outfit photo gallery & bidirectional item/outfit tagging
+const PHOTO_MAX_DIM = 1400;
+
+function parsePhotoItemIdsInput(raw) {
+  if (raw === undefined || raw === null || raw === '') {
+    return { provided: false, ids: [] };
+  }
+  let list = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { provided: false, ids: [] };
+    if (trimmed.startsWith('[')) {
+      try {
+        list = JSON.parse(trimmed);
+      } catch {
+        return null;
+      }
+    } else {
+      list = trimmed.split(',').map(s => s.trim()).filter(Boolean);
+    }
+  }
+  if (!Array.isArray(list) || list.length > 100) return null;
+  const ids = [];
+  for (const entry of list) {
+    const id = parsePositiveId(entry);
+    if (!id) return null;
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return { provided: true, ids };
+}
+
+function hydratePhotos(rows) {
+  if (!rows.length) return [];
+  const itemsMap = getItemsMap();
+  const tagsByPhoto = new Map();
+  if (rows.length === 1) {
+    const singleId = rows[0].id;
+    tagsByPhoto.set(singleId, stmts.listPhotoItemsByPhoto.all(singleId).map(r => r.item_id));
+  } else {
+    for (const row of stmts.listAllPhotoItems.all()) {
+      let arr = tagsByPhoto.get(row.photo_id);
+      if (!arr) {
+        arr = [];
+        tagsByPhoto.set(row.photo_id, arr);
+      }
+      arr.push(row.item_id);
+    }
+  }
+
+  return rows.map(row => {
+    const rawIds = tagsByPhoto.get(row.id) || [];
+    const validIds = [];
+    const items = [];
+    for (const itemId of rawIds) {
+      const it = itemsMap.get(itemId);
+      if (!it) continue;
+      validIds.push(itemId);
+      items.push({
+        id: it.id,
+        name: it.name,
+        category: it.category,
+        thumb_path: it.thumb_path || it.image_path,
+        image_path: it.image_path
+      });
+    }
+    return {
+      id: row.id,
+      filename: row.filename,
+      url: `/uploads/${path.basename(row.filename)}`,
+      outfit_id: row.outfit_id ?? null,
+      outfit_name: row.outfit_name || null,
+      note: row.note || '',
+      created_at: row.created_at,
+      item_ids: validIds,
+      items
+    };
+  });
+}
+
+const insertPhotoWithTagsTx = db.transaction((filename, outfitId, note, itemIds) => {
+  const info = stmts.insertPhoto.run(filename, outfitId, note);
+  const photoId = Number(info.lastInsertRowid);
+  for (const itemId of itemIds) {
+    stmts.insertPhotoItem.run(photoId, itemId);
+  }
+  return photoId;
+});
+
+const updatePhotoWithTagsTx = db.transaction((photoId, outfitId, note, itemIdsOrNull) => {
+  stmts.updatePhoto.run(outfitId, note, photoId);
+  if (itemIdsOrNull !== null) {
+    stmts.deletePhotoItemsByPhoto.run(photoId);
+    for (const itemId of itemIdsOrNull) {
+      stmts.insertPhotoItem.run(photoId, itemId);
+    }
+  }
+});
+
+app.get('/api/photos', (req, res) => {
+  const hasItem = req.query.item_id !== undefined && req.query.item_id !== '';
+  const hasOutfit = req.query.outfit_id !== undefined && req.query.outfit_id !== '';
+  const itemId = hasItem ? parsePositiveId(req.query.item_id) : null;
+  const outfitId = hasOutfit ? parsePositiveId(req.query.outfit_id) : null;
+
+  if ((hasItem && !itemId) || (hasOutfit && !outfitId)) {
+    return res.status(400).json({ error: 'Invalid photo filter parameter' });
+  }
+
+  let rows;
+  if (outfitId && itemId) {
+    rows = stmts.listPhotosByOutfitAndItem.all(outfitId, itemId);
+  } else if (itemId) {
+    rows = stmts.listPhotosByItem.all(itemId);
+  } else if (outfitId) {
+    rows = stmts.listPhotosByOutfit.all(outfitId);
+  } else {
+    rows = stmts.listPhotos.all();
+  }
+
+  res.json(hydratePhotos(rows));
+});
+
+app.post('/api/photos', upload.single('image'), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'No photo uploaded' });
+
+    const rawOutfitId = req.body?.outfit_id;
+    let outfitId = null;
+    let outfitRow = null;
+    if (rawOutfitId !== undefined && rawOutfitId !== null && String(rawOutfitId).trim() !== '') {
+      outfitId = parsePositiveId(rawOutfitId);
+      if (!outfitId) return res.status(400).json({ error: 'Invalid outfit_id' });
+      outfitRow = stmts.getOutfitById.get(outfitId);
+      if (!outfitRow) return res.status(404).json({ error: 'Linked outfit not found' });
+    }
+
+    const parsedItems = parsePhotoItemIdsInput(req.body?.item_ids);
+    if (!parsedItems) {
+      return res.status(400).json({ error: 'Invalid item_ids' });
+    }
+
+    const noteRaw = sanitizeString(req.body?.note, 300, '');
+    if (noteRaw === null) {
+      return res.status(400).json({ error: 'Invalid note' });
+    }
+    const note = noteRaw || null;
+
+    // Auto-tag rule: if outfit_id is provided and item_ids is empty/omitted, populate from outfit items
+    const itemsMap = getItemsMap();
+    let candidateItemIds = parsedItems.ids;
+    if (outfitRow && candidateItemIds.length === 0) {
+      candidateItemIds = parseOutfit(outfitRow, itemsMap).item_ids;
+    }
+    const validItemIds = [];
+    for (const id of candidateItemIds) {
+      if (itemsMap.has(id) && !validItemIds.includes(id)) {
+        validItemIds.push(id);
+      }
+    }
+
+    const { imagePath } = await processAndSaveImage(req.file.buffer, 'photo', {
+      makeThumb: false,
+      maxDim: PHOTO_MAX_DIM
+    });
+    const filename = path.basename(imagePath);
+
+    let photoId;
+    try {
+      photoId = insertPhotoWithTagsTx(filename, outfitId, note, validItemIds);
+    } catch (dbErr) {
+      await safeUnlinkUpload(imagePath);
+      throw dbErr;
+    }
+
+    const created = stmts.getPhotoById.get(photoId);
+    res.status(201).json(hydratePhotos([created])[0]);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/photos/:id', (req, res) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid photo ID' });
+
+  const existing = stmts.getPhotoById.get(id);
+  if (!existing) return res.status(404).json({ error: 'Photo not found' });
+
+  const body = req.body || {};
+
+  let nextOutfitId = existing.outfit_id ?? null;
+  if (Object.prototype.hasOwnProperty.call(body, 'outfit_id')) {
+    if (body.outfit_id === null || body.outfit_id === '') {
+      nextOutfitId = null;
+    } else {
+      const parsedOutfitId = parsePositiveId(body.outfit_id);
+      if (!parsedOutfitId) return res.status(400).json({ error: 'Invalid outfit_id' });
+      const outfitRow = stmts.getOutfitById.get(parsedOutfitId);
+      if (!outfitRow) return res.status(404).json({ error: 'Linked outfit not found' });
+      nextOutfitId = parsedOutfitId;
+    }
+  }
+
+  let nextNote = existing.note ?? null;
+  if (Object.prototype.hasOwnProperty.call(body, 'note')) {
+    const sanitized = sanitizeString(body.note, 300, '');
+    if (sanitized === null) return res.status(400).json({ error: 'Invalid note' });
+    nextNote = sanitized || null;
+  }
+
+  let nextItemIds = null;
+  if (Object.prototype.hasOwnProperty.call(body, 'item_ids')) {
+    const parsedItems = parsePhotoItemIdsInput(body.item_ids);
+    if (!parsedItems) return res.status(400).json({ error: 'Invalid item_ids' });
+    const itemsMap = getItemsMap();
+    nextItemIds = [];
+    for (const itemId of parsedItems.ids) {
+      if (itemsMap.has(itemId) && !nextItemIds.includes(itemId)) {
+        nextItemIds.push(itemId);
+      }
+    }
+  }
+
+  updatePhotoWithTagsTx(id, nextOutfitId, nextNote, nextItemIds);
+  const updated = stmts.getPhotoById.get(id);
+  res.json(hydratePhotos([updated])[0]);
+});
+
+app.delete('/api/photos/:id', async (req, res, next) => {
+  try {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid photo ID' });
+
+    const existing = stmts.getPhotoById.get(id);
+    if (!existing) return res.status(404).json({ error: 'Photo not found' });
+
+    stmts.deletePhoto.run(id);
+    await safeUnlinkUpload(`/uploads/${path.basename(existing.filename)}`);
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Weather configuration, geocoding, and 30-minute cached Open-Meteo forecast

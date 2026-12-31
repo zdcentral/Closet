@@ -2070,6 +2070,15 @@
         ? `<div class="flex flex-wrap gap-1">${outfit.tags.map(t => `<span class="text-[10px] font-medium bg-berrySoft text-softText px-2 py-0.5 rounded-full">${escapeHtml(t)}</span>`).join('')}</div>`
         : '';
 
+      const photoCount = Number(outfit.photo_count || 0);
+      const photoThumbSrc = outfit.photo_thumb ? safeUploadUrl(outfit.photo_thumb) : '';
+      const photoBadgeHtml = photoCount > 0
+        ? `<button type="button" class="view-outfit-photos-btn icon-pill bg-ivory hover:bg-berrySoft text-espresso hover:text-softText border border-sand hover:border-berryEdge pl-1 pr-2 py-0.5 rounded-full text-[11px] font-medium transition shrink-0" title="View ${photoCount} real-life ${photoCount === 1 ? 'photo' : 'photos'}">
+            ${photoThumbSrc ? `<img src="${photoThumbSrc}" loading="lazy" decoding="async" alt="" class="w-5 h-5 rounded-full object-cover border border-sand/80" />` : '<span class="ui-icon" aria-hidden="true">\u25EB</span>'}
+            <span class="ui-icon text-[10px] opacity-75" aria-hidden="true">\u25EB</span><span>${photoCount}</span>
+          </button>`
+        : '';
+
       const card = document.createElement('div');
       card.className = 'bg-cream hover:border-berryEdge border border-sand rounded-2xl p-3.5 space-y-2.5 transition flex flex-col justify-between';
       card.innerHTML = `
@@ -2079,7 +2088,10 @@
               <div class="font-serif font-semibold text-base text-espresso truncate">${escapeHtml(outfit.name)}</div>
               ${outfit.notes ? `<div class="text-xs text-taupe line-clamp-2 mt-0.5">${escapeHtml(outfit.notes)}</div>` : ''}
             </div>
-            <button class="del-outfit-btn text-sm text-taupe hover:text-berry px-1.5 py-0.5 rounded-full hover:bg-berrySoft transition" title="Delete Outfit"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
+            <div class="flex items-center gap-1 shrink-0">
+              ${photoBadgeHtml}
+              <button class="del-outfit-btn text-sm text-taupe hover:text-berry px-1.5 py-0.5 rounded-full hover:bg-berrySoft transition" title="Delete Outfit"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
+            </div>
           </div>
           ${tagPills}
           <div class="flex flex-wrap gap-1.5">${thumbs}</div>
@@ -2093,6 +2105,10 @@
           </button>
         </div>
       `;
+      const viewPhotosBtn = card.querySelector('.view-outfit-photos-btn');
+      if (viewPhotosBtn) {
+        viewPhotosBtn.onclick = () => openOutfitPhotosLightbox(outfit);
+      }
       card.querySelector('.load-outfit-btn').onclick = () => {
         equipped = normalizeSlotsObject(outfit.slots, outfit.item_ids);
         renderStage();
@@ -2272,6 +2288,7 @@
     $('outfitForm').reset();
     $('editOutfitId').value = '';
     $('outfitModalTitle').textContent = 'Save Outfit';
+    $('outfitModalPhotosRow').classList.add('hidden');
     modalSelectedTags = new Set();
     renderOutfitModalTags();
     renderOutfitSlotSelects(equipped);
@@ -2285,6 +2302,21 @@
     $('outfitName').value = outfit.name;
     $('outfitNotes').value = outfit.notes || '';
     modalSelectedTags = new Set(outfit.tags || []);
+
+    const photoCount = Number(outfit.photo_count || 0);
+    $('outfitModalPhotosRow').classList.remove('hidden');
+    $('outfitModalPhotosCount').textContent = photoCount > 0
+      ? `${photoCount} linked ${photoCount === 1 ? 'photo' : 'photos'}`
+      : 'No photos linked yet';
+    $('outfitModalViewPhotosBtn').classList.toggle('hidden', photoCount === 0);
+    $('outfitModalViewPhotosBtn').onclick = () => {
+      $('outfitModal').classList.add('hidden');
+      openOutfitPhotosLightbox(outfit);
+    };
+    $('outfitModalAddPhotoBtn').onclick = () => {
+      $('outfitModal').classList.add('hidden');
+      openPhotoModal({ outfitId: outfit.id });
+    };
 
     const slotState = normalizeSlotsObject(outfit.slots, outfit.item_ids);
     renderOutfitModalTags();
@@ -2325,6 +2357,7 @@
         ? item.seasons.map(s => `<span class="text-[10px] bg-linen text-taupe px-2 py-0.5 rounded-full">${escapeHtml(s)}</span>`).join('')
         : '';
       const thumbSrc = getThumbUrl(item);
+      const photoCount = Number(item.photo_count || 0);
 
       const card = document.createElement('div');
       card.className = `bg-ivory border rounded-2xl p-3 shadow-sm flex flex-col gap-2.5 transition ${
@@ -2333,6 +2366,7 @@
       card.innerHTML = `
         <div class="h-36 stage-bg rounded-xl flex items-center justify-center p-2.5 border border-sand/60 relative">
           ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />` : ''}
+          ${photoCount > 0 ? `<button type="button" class="item-photos-badge icon-pill absolute top-2 left-2 text-[10px] font-semibold bg-ivory/90 hover:bg-berry text-espresso hover:text-onAccent border border-sand hover:border-berry px-2 py-0.5 rounded-full shadow-sm transition" title="Worn in ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}"><span class="ui-icon" aria-hidden="true">\u25EB</span><span>${photoCount}</span></button>` : ''}
           ${isEquipped ? '<span class="absolute top-2 right-2 text-[10px] font-semibold bg-berry text-onAccent px-2 py-0.5 rounded-full">Wearing</span>' : ''}
         </div>
         <div class="min-w-0 space-y-1">
@@ -2347,6 +2381,10 @@
           <button class="del-item-btn slot-step-btn text-sm font-medium bg-cream hover:bg-berrySoft text-taupe hover:text-berry px-2 py-1.5 rounded-lg border border-sand transition" title="Delete"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
+      const photosBadge = card.querySelector('.item-photos-badge');
+      if (photosBadge) {
+        photosBadge.onclick = () => openItemPhotosGallery(item.id);
+      }
       card.querySelector('.try-item-btn').onclick = () => {
         equipItemForTryOn(item);
         setSelectedFitItem(item.id);
@@ -2409,6 +2447,7 @@
     $('itemModalTitle').textContent = 'Add Clothing Item';
     $('imageUploadRow').classList.remove('hidden');
     $('itemImage').required = true;
+    $('itemModalPhotosRow').classList.add('hidden');
     $('itemModal').classList.remove('hidden');
   }
 
@@ -2425,6 +2464,19 @@
     document.querySelectorAll('input[name="season"]').forEach(cb => {
       cb.checked = item.seasons.includes(cb.value);
     });
+    const photoCount = Number(item.photo_count || 0);
+    $('itemModalPhotosRow').classList.remove('hidden');
+    $('itemModalPhotosCount').textContent = photoCount > 0
+      ? `Worn in ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`
+      : 'No photos tagged yet';
+    $('itemModalViewPhotosBtn').onclick = () => {
+      $('itemModal').classList.add('hidden');
+      openItemPhotosGallery(item.id);
+    };
+    $('itemModalAddPhotoBtn').onclick = () => {
+      $('itemModal').classList.add('hidden');
+      openPhotoModal({ precheckItemIds: [item.id] });
+    };
     $('itemModal').classList.remove('hidden');
   }
 
@@ -3123,6 +3175,616 @@
       alert(err.message);
     }
   };
+
+  // =====================================================================
+  // Real-Life Outfit Photo Gallery & Bidirectional Item/Outfit Tagging
+  // =====================================================================
+  const PHOTO_CATEGORY_ORDER = [
+    { id: 'outerwear', label: 'Outerwear' },
+    { id: 'top',       label: 'Tops' },
+    { id: 'bottom',    label: 'Bottoms' },
+    { id: 'shoes',     label: 'Shoes' },
+    { id: 'accessory', label: 'Accessories' }
+  ];
+
+  let photoModalSelectedIds = new Set();
+  let photoModalCatFilter = '';
+  let photoModalPreviewObjectUrl = null;
+  let photoModalOnSaved = null;
+  let itemPhotosCurrentItemId = null;
+
+  let lightboxPhotos = [];
+  let lightboxIndex = 0;
+  let lightboxTitleText = 'Outfit Photo';
+  let lightboxOnMutated = null;
+
+  function setPhotoFormStatus(msg) {
+    const el = $('photoFormStatus');
+    if (!msg) {
+      el.textContent = '';
+      el.classList.add('hidden');
+    } else {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+  }
+
+  function revokePhotoPreviewUrl() {
+    if (photoModalPreviewObjectUrl) {
+      URL.revokeObjectURL(photoModalPreviewObjectUrl);
+      photoModalPreviewObjectUrl = null;
+    }
+  }
+
+  async function resizePhotoForUpload(file, maxEdge = 1400, quality = 0.82) {
+    const loadDrawable = async () => {
+      if (typeof createImageBitmap === 'function') {
+        try {
+          const bmp = await createImageBitmap(file);
+          return { source: bmp, width: bmp.width, height: bmp.height, cleanup: () => bmp.close() };
+        } catch {
+          // Fall through to HTMLImageElement
+        }
+      }
+      const objUrl = URL.createObjectURL(file);
+      return await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve({
+          source: img,
+          width: img.naturalWidth || img.width,
+          height: img.naturalHeight || img.height,
+          cleanup: () => URL.revokeObjectURL(objUrl)
+        });
+        img.onerror = () => {
+          URL.revokeObjectURL(objUrl);
+          reject(new Error('Could not decode selected image'));
+        };
+        img.src = objUrl;
+      });
+    };
+
+    const drawable = await loadDrawable();
+    try {
+      const { source, width, height } = drawable;
+      const longest = Math.max(width, height);
+      if (!longest) return file;
+
+      // Keep small already-compressed JPEG/WebP as-is; otherwise resize & compress on canvas
+      if (longest <= maxEdge && file.size <= 1.2 * 1024 * 1024 && (file.type === 'image/jpeg' || file.type === 'image/webp')) {
+        return file;
+      }
+
+      const scale = longest > maxEdge ? maxEdge / longest : 1;
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+
+      const blob = await new Promise((resolve) => {
+        canvas.toBlob(b => resolve(b), 'image/jpeg', quality);
+      });
+      if (!blob) return file;
+      return new File([blob], 'outfit-photo.jpg', { type: 'image/jpeg' });
+    } finally {
+      drawable.cleanup();
+    }
+  }
+
+  function populatePhotoOutfitSelect(selectedOutfitId = null) {
+    const sel = $('photoOutfitSelect');
+    const frag = document.createDocumentFragment();
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'None — standalone photo';
+    frag.appendChild(noneOpt);
+
+    state.outfits.forEach(o => {
+      const opt = document.createElement('option');
+      opt.value = String(o.id);
+      opt.textContent = o.name;
+      if (selectedOutfitId !== null && String(o.id) === String(selectedOutfitId)) {
+        opt.selected = true;
+      }
+      frag.appendChild(opt);
+    });
+    sel.replaceChildren(frag);
+    $('photoFillOutfitItemsBtn').classList.toggle('hidden', !sel.value);
+  }
+
+  function renderPhotoItemCatFilter() {
+    const bar = $('photoItemCatFilter');
+    const frag = document.createDocumentFragment();
+    const tabs = [{ id: '', label: 'All' }, ...PHOTO_CATEGORY_ORDER];
+    tabs.forEach(t => {
+      const active = photoModalCatFilter === t.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `text-[11px] font-medium px-2.5 py-0.5 rounded-full border transition ${
+        active
+          ? 'bg-berry text-onAccent border-berry'
+          : 'bg-ivory text-taupe border-sand hover:border-berryEdge hover:text-espresso'
+      }`;
+      btn.textContent = t.label;
+      btn.onclick = () => {
+        photoModalCatFilter = t.id;
+        renderPhotoItemCatFilter();
+        renderPhotoItemPickerList();
+      };
+      frag.appendChild(btn);
+    });
+    bar.replaceChildren(frag);
+  }
+
+  function renderPhotoItemPickerList() {
+    const list = $('photoItemPickerList');
+    const q = $('photoItemSearch').value.trim().toLowerCase();
+    $('photoTaggedCount').textContent = `${photoModalSelectedIds.size} selected`;
+
+    const matching = state.items.filter(item => {
+      if (photoModalCatFilter && item.category !== photoModalCatFilter) return false;
+      if (q && !item.name.toLowerCase().includes(q) && !(item.color || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (!matching.length) {
+      list.innerHTML = '<div class="text-center py-5 text-xs text-taupe">No matching items.</div>';
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    PHOTO_CATEGORY_ORDER.forEach(cat => {
+      const catItems = matching.filter(i => i.category === cat.id);
+      if (!catItems.length) return;
+
+      const group = document.createElement('div');
+      group.className = 'space-y-1.5';
+
+      const heading = document.createElement('div');
+      heading.className = 'text-[10px] font-semibold uppercase tracking-wider text-taupe px-0.5';
+      heading.textContent = `${cat.label} (${catItems.length})`;
+      group.appendChild(heading);
+
+      const grid = document.createElement('div');
+      grid.className = 'grid grid-cols-1 sm:grid-cols-2 gap-1.5';
+
+      catItems.forEach(item => {
+        const selected = photoModalSelectedIds.has(item.id);
+        const thumbSrc = getThumbUrl(item);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `flex items-center gap-2 p-1.5 rounded-xl border text-left transition ${
+          selected
+            ? 'bg-berrySoft/70 border-berry text-espresso'
+            : 'bg-ivory border-sand hover:border-berryEdge text-espresso'
+        }`;
+        btn.innerHTML = `
+          <div class="w-8 h-8 rounded-lg bg-avatarBg border border-sand/80 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
+            ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />` : ''}
+          </div>
+          <span class="text-xs font-medium truncate flex-1">${escapeHtml(item.name)}</span>
+          <span class="ui-icon text-xs font-semibold shrink-0 ${selected ? 'text-berry' : 'opacity-0'}" aria-hidden="true">\u2713</span>
+        `;
+        btn.onclick = () => {
+          if (photoModalSelectedIds.has(item.id)) {
+            photoModalSelectedIds.delete(item.id);
+          } else {
+            photoModalSelectedIds.add(item.id);
+          }
+          renderPhotoItemPickerList();
+        };
+        grid.appendChild(btn);
+      });
+
+      group.appendChild(grid);
+      frag.appendChild(group);
+    });
+
+    list.replaceChildren(frag);
+  }
+
+  function applyOutfitItemsToPhotoPicker(outfitId) {
+    const outfit = state.outfits.find(o => String(o.id) === String(outfitId));
+    if (!outfit) return;
+    const normalized = normalizeSlotsObject(outfit.slots, outfit.item_ids);
+    const ids = slotsToPayload(normalized).item_ids;
+    ids.forEach(id => {
+      if (getItemById(id)) photoModalSelectedIds.add(id);
+    });
+    renderPhotoItemPickerList();
+  }
+
+  function openPhotoModal({ photo = null, outfitId = null, precheckItemIds = [], onSaved = null } = {}) {
+    revokePhotoPreviewUrl();
+    $('photoForm').reset();
+    setPhotoFormStatus('');
+    photoModalOnSaved = onSaved;
+    photoModalCatFilter = '';
+    $('photoItemSearch').value = '';
+
+    const isEdit = Boolean(photo);
+    $('editPhotoId').value = isEdit ? String(photo.id) : '';
+    $('photoModalTitle').textContent = isEdit ? 'Edit Photo Tags' : 'Add Outfit Photo';
+    $('savePhotoBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u2713</span><span>${isEdit ? 'Save Changes' : 'Save Photo'}</span>`;
+    $('photoFileRow').classList.toggle('hidden', isEdit);
+    $('photoFileLabel').textContent = 'Choose Photo (Camera Roll / File)';
+
+    if (isEdit) {
+      const safeUrl = safeUploadUrl(photo.url);
+      if (safeUrl) {
+        $('photoPreviewImg').src = safeUrl;
+        $('photoPreviewImg').classList.remove('hidden');
+        $('photoPreviewPlaceholder').classList.add('hidden');
+      }
+      photoModalSelectedIds = new Set((photo.item_ids || []).filter(id => Boolean(getItemById(id))));
+      populatePhotoOutfitSelect(photo.outfit_id);
+      $('photoNoteInput').value = photo.note || '';
+    } else {
+      $('photoPreviewImg').src = '';
+      $('photoPreviewImg').classList.add('hidden');
+      $('photoPreviewPlaceholder').classList.remove('hidden');
+      photoModalSelectedIds = new Set((precheckItemIds || []).filter(id => Boolean(getItemById(id))));
+      populatePhotoOutfitSelect(outfitId);
+      if (outfitId) {
+        applyOutfitItemsToPhotoPicker(outfitId);
+      }
+      $('photoNoteInput').value = '';
+    }
+
+    renderPhotoItemCatFilter();
+    renderPhotoItemPickerList();
+    $('photoModal').classList.remove('hidden');
+  }
+
+  function closePhotoModal() {
+    revokePhotoPreviewUrl();
+    $('photoModal').classList.add('hidden');
+  }
+
+  function formatPhotoDate(raw) {
+    if (!raw) return '';
+    const d = new Date(raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
+  async function openItemPhotosGallery(itemId) {
+    const item = getItemById(itemId);
+    if (!item) return;
+    itemPhotosCurrentItemId = item.id;
+
+    const thumbSrc = getThumbUrl(item);
+    $('itemPhotosThumb').src = thumbSrc || '';
+    $('itemPhotosThumbWrap').classList.toggle('hidden', !thumbSrc);
+    $('itemPhotosTitle').textContent = item.name;
+    $('itemPhotosSubtitle').textContent = 'Worn In Photos';
+
+    const grid = $('itemPhotosGrid');
+    grid.innerHTML = '<div class="col-span-full text-center py-8 text-xs text-taupe">Loading photos...</div>';
+    $('itemPhotosModal').classList.remove('hidden');
+
+    try {
+      const photos = await apiFetch(`/api/photos?item_id=${encodeURIComponent(item.id)}`);
+      $('itemPhotosSubtitle').textContent = `Worn in ${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}`;
+
+      if (!photos.length) {
+        grid.innerHTML = '<div class="col-span-full text-center py-8 px-4 bg-cream border border-dashed border-sand rounded-2xl text-xs text-taupe">No real-life photos tagged with this item yet.</div>';
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      photos.forEach((photo, idx) => {
+        const safeUrl = safeUploadUrl(photo.url);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'group relative aspect-[3/4] rounded-xl overflow-hidden bg-avatarBg border border-sand hover:border-berry transition text-left';
+        btn.innerHTML = `
+          ${safeUrl ? `<img src="${safeUrl}" loading="lazy" decoding="async" alt="" class="w-full h-full object-cover group-hover:scale-[1.02] transition" />` : ''}
+          ${photo.outfit_name ? `<span class="absolute bottom-1.5 left-1.5 right-1.5 truncate text-[10px] font-medium bg-ivory/90 text-espresso border border-sand/80 px-2 py-0.5 rounded-full">${escapeHtml(photo.outfit_name)}</span>` : ''}
+        `;
+        btn.onclick = () => {
+          openPhotoLightbox(photos, idx, {
+            title: item.name,
+            onMutated: () => openItemPhotosGallery(item.id)
+          });
+        };
+        frag.appendChild(btn);
+      });
+      grid.replaceChildren(frag);
+    } catch (err) {
+      grid.innerHTML = `<div class="col-span-full text-center py-8 text-xs text-berry">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function openOutfitPhotosLightbox(outfit) {
+    try {
+      const photos = await apiFetch(`/api/photos?outfit_id=${encodeURIComponent(outfit.id)}`);
+      if (!photos.length) {
+        openPhotoModal({ outfitId: outfit.id });
+        return;
+      }
+      openPhotoLightbox(photos, 0, {
+        title: outfit.name,
+        onMutated: null
+      });
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  function renderLightboxCurrent() {
+    if (!lightboxPhotos.length) {
+      $('photoLightboxModal').classList.add('hidden');
+      return;
+    }
+    lightboxIndex = ((lightboxIndex % lightboxPhotos.length) + lightboxPhotos.length) % lightboxPhotos.length;
+    const photo = lightboxPhotos[lightboxIndex];
+    const safeUrl = safeUploadUrl(photo.url);
+
+    $('lightboxTitle').textContent = photo.outfit_name || lightboxTitleText || 'Outfit Photo';
+    $('lightboxPhotoImg').src = safeUrl || '';
+
+    const multi = lightboxPhotos.length > 1;
+    $('lightboxCounter').textContent = `${lightboxIndex + 1} / ${lightboxPhotos.length}`;
+    $('lightboxCounter').classList.toggle('hidden', !multi);
+    $('lightboxPrevBtn').classList.toggle('hidden', !multi);
+    $('lightboxNextBtn').classList.toggle('hidden', !multi);
+
+    const badge = $('lightboxOutfitBadge');
+    if (photo.outfit_name) {
+      badge.innerHTML = `<span class="ui-icon" aria-hidden="true">\u2726</span><span>${escapeHtml(photo.outfit_name)}</span>`;
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+
+    $('lightboxDate').textContent = formatPhotoDate(photo.created_at);
+
+    const noteEl = $('lightboxNote');
+    if (photo.note) {
+      noteEl.textContent = photo.note;
+      noteEl.classList.remove('hidden');
+    } else {
+      noteEl.classList.add('hidden');
+    }
+
+    const itemsContainer = $('lightboxItemsList');
+    const frag = document.createDocumentFragment();
+    const taggedItems = photo.items || [];
+    if (!taggedItems.length) {
+      const empty = document.createElement('span');
+      empty.className = 'text-xs text-taupe';
+      empty.textContent = 'No items tagged yet.';
+      frag.appendChild(empty);
+    } else {
+      taggedItems.forEach(tItem => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'inline-flex items-center gap-1.5 bg-cream hover:bg-berrySoft text-espresso hover:text-softText border border-sand hover:border-berryEdge pl-1 pr-2.5 py-1 rounded-full text-xs font-medium transition';
+        chip.title = `View all photos with ${tItem.name}`;
+        const tSrc = safeUploadUrl(tItem.thumb_path || tItem.image_path);
+        chip.innerHTML = `
+          <span class="w-6 h-6 rounded-full bg-avatarBg border border-sand/80 inline-flex items-center justify-center overflow-hidden p-0.5 shrink-0">
+            ${tSrc ? `<img src="${tSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />` : ''}
+          </span>
+          <span class="truncate max-w-[150px]">${escapeHtml(tItem.name)}</span>
+        `;
+        chip.onclick = () => {
+          $('photoLightboxModal').classList.add('hidden');
+          openItemPhotosGallery(tItem.id);
+        };
+        frag.appendChild(chip);
+      });
+    }
+    itemsContainer.replaceChildren(frag);
+
+    const canLoad = Boolean(photo.outfit_id || taggedItems.length);
+    $('lightboxLoadAvatarBtn').disabled = !canLoad;
+    $('lightboxLoadAvatarBtn').classList.toggle('opacity-40', !canLoad);
+    $('lightboxLoadAvatarBtn').classList.toggle('cursor-not-allowed', !canLoad);
+  }
+
+  function openPhotoLightbox(photos, startIndex = 0, { title = 'Outfit Photo', onMutated = null } = {}) {
+    lightboxPhotos = Array.isArray(photos) ? [...photos] : [];
+    lightboxIndex = startIndex || 0;
+    lightboxTitleText = title;
+    lightboxOnMutated = onMutated;
+    renderLightboxCurrent();
+    $('photoLightboxModal').classList.remove('hidden');
+  }
+
+  // Photo modal & lightbox event listeners
+  $('inlineAddPhotoBtn').onclick = () => openPhotoModal();
+  $('closePhotoModalBtn').onclick = closePhotoModal;
+  $('photoModal').addEventListener('click', (e) => {
+    if (e.target === $('photoModal')) closePhotoModal();
+  });
+
+  $('photoFileInput').onchange = (e) => {
+    const file = e.target.files[0];
+    revokePhotoPreviewUrl();
+    if (!file) {
+      $('photoPreviewImg').src = '';
+      $('photoPreviewImg').classList.add('hidden');
+      $('photoPreviewPlaceholder').classList.remove('hidden');
+      $('photoFileLabel').textContent = 'Choose Photo (Camera Roll / File)';
+      return;
+    }
+    photoModalPreviewObjectUrl = URL.createObjectURL(file);
+    $('photoPreviewImg').src = photoModalPreviewObjectUrl;
+    $('photoPreviewImg').classList.remove('hidden');
+    $('photoPreviewPlaceholder').classList.add('hidden');
+    $('photoFileLabel').textContent = file.name || 'Change Photo';
+    setPhotoFormStatus('');
+  };
+
+  $('photoOutfitSelect').onchange = (e) => {
+    const val = e.target.value;
+    $('photoFillOutfitItemsBtn').classList.toggle('hidden', !val);
+    if (val && !$('editPhotoId').value && photoModalSelectedIds.size === 0) {
+      applyOutfitItemsToPhotoPicker(val);
+    }
+  };
+
+  $('photoFillOutfitItemsBtn').onclick = () => {
+    const val = $('photoOutfitSelect').value;
+    if (val) applyOutfitItemsToPhotoPicker(val);
+  };
+
+  $('photoItemSearch').addEventListener('input', renderPhotoItemPickerList);
+
+  $('photoForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const editId = $('editPhotoId').value;
+    const outfitId = $('photoOutfitSelect').value ? Number($('photoOutfitSelect').value) : null;
+    const itemIds = Array.from(photoModalSelectedIds);
+    const note = $('photoNoteInput').value.trim();
+    const saveBtn = $('savePhotoBtn');
+
+    saveBtn.disabled = true;
+    setPhotoFormStatus('');
+    try {
+      let saved;
+      if (editId) {
+        saved = await apiFetch(`/api/photos/${encodeURIComponent(editId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ outfit_id: outfitId, item_ids: itemIds, note })
+        });
+      } else {
+        const rawFile = $('photoFileInput').files[0];
+        if (!rawFile) {
+          setPhotoFormStatus('Please select a photo to upload.');
+          saveBtn.disabled = false;
+          return;
+        }
+        const resized = await resizePhotoForUpload(rawFile, 1400, 0.82);
+        const fd = new FormData();
+        fd.append('image', resized, resized.name || 'outfit-photo.jpg');
+        if (outfitId) fd.append('outfit_id', String(outfitId));
+        if (itemIds.length) fd.append('item_ids', JSON.stringify(itemIds));
+        if (note) fd.append('note', note);
+        saved = await apiFetch('/api/photos', { method: 'POST', body: fd });
+      }
+
+      const cb = photoModalOnSaved;
+      closePhotoModal();
+      await loadState();
+      if (typeof cb === 'function') cb(saved);
+    } catch (err) {
+      setPhotoFormStatus(err.message);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  };
+
+  $('closeItemPhotosModalBtn').onclick = () => $('itemPhotosModal').classList.add('hidden');
+  $('itemPhotosModal').addEventListener('click', (e) => {
+    if (e.target === $('itemPhotosModal')) $('itemPhotosModal').classList.add('hidden');
+  });
+  $('itemPhotosAddBtn').onclick = () => {
+    const id = itemPhotosCurrentItemId;
+    if (!id) return;
+    openPhotoModal({
+      precheckItemIds: [id],
+      onSaved: () => openItemPhotosGallery(id)
+    });
+  };
+
+  $('closeLightboxBtn').onclick = () => $('photoLightboxModal').classList.add('hidden');
+  $('photoLightboxModal').addEventListener('click', (e) => {
+    if (e.target === $('photoLightboxModal')) $('photoLightboxModal').classList.add('hidden');
+  });
+  $('lightboxPrevBtn').onclick = () => {
+    if (lightboxPhotos.length > 1) {
+      lightboxIndex -= 1;
+      renderLightboxCurrent();
+    }
+  };
+  $('lightboxNextBtn').onclick = () => {
+    if (lightboxPhotos.length > 1) {
+      lightboxIndex += 1;
+      renderLightboxCurrent();
+    }
+  };
+
+  $('lightboxLoadAvatarBtn').onclick = () => {
+    const photo = lightboxPhotos[lightboxIndex];
+    if (!photo) return;
+    const linkedOutfit = photo.outfit_id
+      ? state.outfits.find(o => String(o.id) === String(photo.outfit_id))
+      : null;
+
+    if (linkedOutfit) {
+      equipped = normalizeSlotsObject(linkedOutfit.slots, linkedOutfit.item_ids);
+    } else if (photo.item_ids && photo.item_ids.length) {
+      equipped = normalizeSlotsObject(null, photo.item_ids);
+    } else {
+      return;
+    }
+
+    $('photoLightboxModal').classList.add('hidden');
+    $('itemPhotosModal').classList.add('hidden');
+    if (activeTab === 'closet') {
+      setActiveTab('outfits');
+    } else {
+      renderStage();
+      if (activeTab === 'style') renderSlotControls();
+      if (fitMode) renderFitPanel();
+    }
+  };
+
+  $('lightboxEditBtn').onclick = () => {
+    const photo = lightboxPhotos[lightboxIndex];
+    if (!photo) return;
+    openPhotoModal({
+      photo,
+      onSaved: (updated) => {
+        if (updated) {
+          lightboxPhotos[lightboxIndex] = updated;
+          renderLightboxCurrent();
+        }
+        if (typeof lightboxOnMutated === 'function') lightboxOnMutated();
+      }
+    });
+  };
+
+  $('lightboxDeleteBtn').onclick = async () => {
+    const photo = lightboxPhotos[lightboxIndex];
+    if (!photo) return;
+    if (!confirm('Delete this outfit photo?')) return;
+    try {
+      await apiFetch(`/api/photos/${encodeURIComponent(photo.id)}`, { method: 'DELETE' });
+      lightboxPhotos.splice(lightboxIndex, 1);
+      if (!lightboxPhotos.length) {
+        $('photoLightboxModal').classList.add('hidden');
+      } else {
+        if (lightboxIndex >= lightboxPhotos.length) lightboxIndex = lightboxPhotos.length - 1;
+        renderLightboxCurrent();
+      }
+      await loadState();
+      if (typeof lightboxOnMutated === 'function') lightboxOnMutated();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  document.addEventListener('keydown', (e) => {
+    if ($('photoLightboxModal').classList.contains('hidden')) return;
+    if (!$('photoModal').classList.contains('hidden')) return;
+    if (e.key === 'Escape') {
+      $('photoLightboxModal').classList.add('hidden');
+    } else if (e.key === 'ArrowLeft' && lightboxPhotos.length > 1) {
+      lightboxIndex -= 1;
+      renderLightboxCurrent();
+    } else if (e.key === 'ArrowRight' && lightboxPhotos.length > 1) {
+      lightboxIndex += 1;
+      renderLightboxCurrent();
+    }
+  });
 
   function initHeaderGreeting() {
     const el = $('headerGreeting');

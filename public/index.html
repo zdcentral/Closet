@@ -213,9 +213,14 @@
         <div id="tabPanelOutfits" class="bg-ivory border border-sand rounded-2xl p-5 shadow-sm space-y-4">
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-serif text-xl font-semibold text-espresso">Saved Outfits</h2>
-            <button id="inlineSaveOutfitBtn" class="text-xs font-medium bg-berrySoft hover:bg-berry hover:text-onAccent text-softText border border-berryEdge px-3 py-1.5 rounded-full transition">
-              + Save Look
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button id="inlineAddPhotoBtn" type="button" class="icon-btn text-xs font-medium bg-linen hover:bg-berrySoft text-espresso hover:text-softText border border-sand hover:border-berryEdge px-3 py-1.5 rounded-full transition">
+                <span class="ui-icon" aria-hidden="true">&#x25EB;</span><span>+ Photo</span>
+              </button>
+              <button id="inlineSaveOutfitBtn" type="button" class="text-xs font-medium bg-berrySoft hover:bg-berry hover:text-onAccent text-softText border border-berryEdge px-3 py-1.5 rounded-full transition">
+                + Save Look
+              </button>
+            </div>
           </div>
           <!-- Outfit Category Filter Bar -->
           <div id="outfitTagFilterBar" class="flex flex-wrap gap-1.5"></div>
@@ -445,6 +450,20 @@
           <label class="flex items-center gap-1.5 bg-cream border border-sand px-3 py-1.5 rounded-full cursor-pointer"><input type="checkbox" name="season" value="Winter" class="accent-berry" /> Winter</label>
         </div>
       </div>
+      <div id="itemModalPhotosRow" class="hidden flex items-center justify-between gap-2 bg-cream border border-sand rounded-xl px-3.5 py-2.5">
+        <div class="min-w-0">
+          <div class="text-xs font-semibold text-espresso">Worn In Photos</div>
+          <div id="itemModalPhotosCount" class="text-[11px] text-taupe">0 photos</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="itemModalViewPhotosBtn" class="icon-btn text-xs font-medium bg-ivory hover:bg-berrySoft text-espresso hover:text-softText border border-sand hover:border-berryEdge px-2.5 py-1.5 rounded-lg transition">
+            <span class="ui-icon" aria-hidden="true">&#x25EB;</span><span>View</span>
+          </button>
+          <button type="button" id="itemModalAddPhotoBtn" class="icon-btn text-xs font-medium bg-berrySoft hover:bg-berry text-softText hover:text-onAccent border border-berryEdge px-2.5 py-1.5 rounded-lg transition">
+            <span>+ Photo</span>
+          </button>
+        </div>
+      </div>
       <button type="submit" class="w-full bg-berry hover:bg-berryDark text-onAccent font-medium py-2.5 rounded-xl shadow-sm transition">Save Item</button>
     </form>
   </div>
@@ -491,8 +510,171 @@
         <input id="outfitNotes" type="text" maxlength="300" placeholder="Pair with gold hoops" class="w-full bg-cream border border-sand rounded-xl px-3 py-2 text-sm text-espresso focus:outline-none focus:border-berry" />
       </div>
 
+      <div id="outfitModalPhotosRow" class="hidden flex items-center justify-between gap-2 bg-cream border border-sand rounded-xl px-3.5 py-2.5">
+        <div class="min-w-0">
+          <div class="text-xs font-semibold text-espresso">Real-Life Photos</div>
+          <div id="outfitModalPhotosCount" class="text-[11px] text-taupe">No photos linked yet</div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="outfitModalViewPhotosBtn" class="hidden icon-btn text-xs font-medium bg-ivory hover:bg-berrySoft text-espresso hover:text-softText border border-sand hover:border-berryEdge px-2.5 py-1.5 rounded-lg transition">
+            <span class="ui-icon" aria-hidden="true">&#x25EB;</span><span>View</span>
+          </button>
+          <button type="button" id="outfitModalAddPhotoBtn" class="icon-btn text-xs font-medium bg-berrySoft hover:bg-berry text-softText hover:text-onAccent border border-berryEdge px-2.5 py-1.5 rounded-lg transition">
+            <span>+ Add Photo</span>
+          </button>
+        </div>
+      </div>
+
       <button type="submit" class="w-full bg-berry hover:bg-berryDark text-onAccent font-medium py-2.5 rounded-xl shadow-sm transition">Save Outfit</button>
     </form>
+  </div>
+
+  <!-- Add / Edit Outfit Photo Modal -->
+  <div id="photoModal" class="hidden fixed inset-0 bg-backdrop/50 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+    <form id="photoForm" class="bg-ivory border border-sand rounded-2xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-5 shadow-xl space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <h3 id="photoModalTitle" class="font-serif text-xl font-semibold text-espresso">Add Outfit Photo</h3>
+        <button type="button" id="closePhotoModalBtn" class="text-taupe hover:text-berry text-lg"><span class="ui-icon" aria-hidden="true">&times;</span></button>
+      </div>
+      <input type="hidden" id="editPhotoId" />
+
+      <!-- Photo Picker + Live Preview -->
+      <div class="space-y-2">
+        <div id="photoPreviewWrap" class="w-full h-48 sm:h-56 stage-bg border border-sand rounded-xl overflow-hidden flex items-center justify-center relative">
+          <img id="photoPreviewImg" src="" alt="" class="hidden w-full h-full object-contain" />
+          <div id="photoPreviewPlaceholder" class="text-center px-4 text-xs text-taupe space-y-1">
+            <div class="ui-icon text-2xl opacity-50" aria-hidden="true">&#x25EB;</div>
+            <div>Choose a real-life outfit photo</div>
+          </div>
+        </div>
+        <div id="photoFileRow">
+          <label class="icon-btn w-full cursor-pointer bg-cream hover:bg-berrySoft text-espresso hover:text-softText border border-sand hover:border-berryEdge text-xs font-medium py-2 px-3 rounded-xl transition">
+            <span class="ui-icon" aria-hidden="true">&#x21E7;</span><span id="photoFileLabel">Choose Photo (Camera Roll / File)</span>
+            <input id="photoFileInput" type="file" accept="image/*" class="hidden" />
+          </label>
+        </div>
+      </div>
+
+      <!-- Optional Linked Saved Outfit -->
+      <div class="space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <label for="photoOutfitSelect" class="text-xs font-medium text-taupe">Link to Saved Outfit (optional)</label>
+          <button type="button" id="photoFillOutfitItemsBtn" class="hidden text-[11px] font-medium text-berry hover:underline">
+            Use Outfit Items
+          </button>
+        </div>
+        <select id="photoOutfitSelect" class="w-full bg-cream border border-sand rounded-xl px-3 py-2 text-xs text-espresso focus:outline-none focus:border-berry">
+          <option value="">None — standalone photo</option>
+        </select>
+      </div>
+
+      <!-- Tagged Items Picker -->
+      <div class="space-y-2 bg-cream border border-sand rounded-xl p-3">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-taupe">Tagged Items</span>
+          <span id="photoTaggedCount" class="text-[11px] font-medium bg-berrySoft text-softText px-2 py-0.5 rounded-full">0 selected</span>
+        </div>
+        <input id="photoItemSearch" type="text" placeholder="Search items to tag..." class="w-full bg-ivory border border-sand rounded-xl px-3 py-1.5 text-xs text-espresso placeholder:text-taupe/70 focus:outline-none focus:border-berry" />
+        <div id="photoItemCatFilter" class="flex flex-wrap gap-1"></div>
+        <div id="photoItemPickerList" class="max-h-52 overflow-y-auto space-y-2.5 pr-0.5"></div>
+      </div>
+
+      <!-- Optional Note -->
+      <div>
+        <label for="photoNoteInput" class="block text-xs font-medium text-taupe mb-1">Note (optional)</label>
+        <input id="photoNoteInput" type="text" maxlength="300" placeholder="Occasion, weather, or styling note..." class="w-full bg-cream border border-sand rounded-xl px-3 py-2 text-sm text-espresso placeholder:text-taupe/70 focus:outline-none focus:border-berry" />
+      </div>
+
+      <div id="photoFormStatus" class="hidden text-xs text-berry font-medium"></div>
+
+      <button type="submit" id="savePhotoBtn" class="icon-btn w-full bg-berry hover:bg-berryDark text-onAccent font-medium py-2.5 rounded-xl shadow-sm transition">
+        <span class="ui-icon" aria-hidden="true">&#x2713;</span><span>Save Photo</span>
+      </button>
+    </form>
+  </div>
+
+  <!-- Item "Worn In Photos" Gallery Modal -->
+  <div id="itemPhotosModal" class="hidden fixed inset-0 bg-backdrop/50 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4">
+    <div class="bg-ivory border border-sand rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-xl space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div id="itemPhotosThumbWrap" class="w-10 h-10 rounded-lg bg-avatarBg border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
+            <img id="itemPhotosThumb" src="" alt="" class="max-h-full max-w-full object-contain" />
+          </div>
+          <div class="min-w-0">
+            <h3 id="itemPhotosTitle" class="font-serif text-lg font-semibold text-espresso truncate">Worn In Photos</h3>
+            <p id="itemPhotosSubtitle" class="text-[11px] text-taupe truncate"></p>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="itemPhotosAddBtn" class="icon-btn text-xs font-medium bg-berrySoft hover:bg-berry text-softText hover:text-onAccent border border-berryEdge px-2.5 py-1.5 rounded-full transition">
+            <span>+ Add Photo</span>
+          </button>
+          <button type="button" id="closeItemPhotosModalBtn" class="w-8 h-8 rounded-full inline-flex items-center justify-center text-taupe hover:text-berry hover:bg-berrySoft/60 transition">
+            <span class="ui-icon text-lg" aria-hidden="true">&times;</span>
+          </button>
+        </div>
+      </div>
+      <div id="itemPhotosGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
+    </div>
+  </div>
+
+  <!-- Photo Lightbox / Detail View Modal -->
+  <div id="photoLightboxModal" class="hidden fixed inset-0 bg-backdrop/75 backdrop-blur-sm z-[60] flex items-center justify-center p-2.5 sm:p-4">
+    <div class="bg-ivory border border-sand rounded-2xl max-w-2xl w-full max-h-[94vh] overflow-y-auto shadow-2xl overflow-hidden flex flex-col">
+      <!-- Top Bar -->
+      <div class="px-4 py-3 border-b border-sand flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="lightboxTitle" class="font-serif text-base font-semibold text-espresso truncate">Outfit Photo</span>
+          <span id="lightboxCounter" class="hidden text-[11px] font-medium bg-linen text-taupe border border-sand px-2 py-0.5 rounded-full shrink-0">1 / 1</span>
+        </div>
+        <button type="button" id="closeLightboxBtn" aria-label="Close" class="w-8 h-8 rounded-full inline-flex items-center justify-center text-taupe hover:text-berry hover:bg-berrySoft/60 transition shrink-0">
+          <span class="ui-icon text-lg" aria-hidden="true">&times;</span>
+        </button>
+      </div>
+
+      <!-- Photo Stage with Prev / Next -->
+      <div class="relative stage-bg flex items-center justify-center min-h-[260px] max-h-[55vh] overflow-hidden select-none">
+        <img id="lightboxPhotoImg" src="" alt="Outfit photo" class="max-h-[55vh] w-auto max-w-full object-contain" />
+        <button type="button" id="lightboxPrevBtn" aria-label="Previous photo" class="hidden slot-step-btn absolute left-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-ivory/90 hover:bg-berry text-espresso hover:text-onAccent border border-sand shadow-md transition">
+          <span class="ui-icon ui-icon--chevron" aria-hidden="true">&#x2039;</span>
+        </button>
+        <button type="button" id="lightboxNextBtn" aria-label="Next photo" class="hidden slot-step-btn absolute right-2.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-ivory/90 hover:bg-berry text-espresso hover:text-onAccent border border-sand shadow-md transition">
+          <span class="ui-icon ui-icon--chevron" aria-hidden="true">&#x203A;</span>
+        </button>
+      </div>
+
+      <!-- Details & Actions -->
+      <div class="p-4 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <span id="lightboxOutfitBadge" class="hidden icon-pill text-xs font-medium bg-berrySoft text-softText border border-berryEdge px-2.5 py-0.5 rounded-full"></span>
+            <span id="lightboxDate" class="text-[11px] text-taupe"></span>
+          </div>
+        </div>
+
+        <p id="lightboxNote" class="hidden text-xs text-espresso bg-cream border border-sand rounded-xl px-3 py-2"></p>
+
+        <!-- "Worn With" Tagged Items -->
+        <div class="space-y-1.5">
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-taupe">Worn With</div>
+          <div id="lightboxItemsList" class="flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-sand">
+          <button type="button" id="lightboxLoadAvatarBtn" class="icon-btn flex-1 bg-berry hover:bg-berryDark text-onAccent text-xs font-medium py-2 px-3 rounded-xl shadow-sm transition">
+            <span class="ui-icon" aria-hidden="true">&#x2726;</span><span>Load on Avatar</span>
+          </button>
+          <button type="button" id="lightboxEditBtn" class="icon-btn bg-linen hover:bg-sand text-espresso text-xs font-medium py-2 px-3 rounded-xl border border-sand transition">
+            <span class="ui-icon" aria-hidden="true">&#x270E;</span><span>Edit Tags</span>
+          </button>
+          <button type="button" id="lightboxDeleteBtn" class="icon-btn bg-cream hover:bg-berrySoft text-taupe hover:text-berry text-xs font-medium py-2 px-3 rounded-xl border border-sand hover:border-berryEdge transition">
+            <span class="ui-icon" aria-hidden="true">&times;</span><span>Delete</span>
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </body>
 </html>
