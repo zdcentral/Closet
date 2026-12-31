@@ -133,11 +133,11 @@
   const underGhostCtx = underGhostCanvas.getContext('2d');
 
   const CLOTHING_SLOTS = [
-    { id: 'outerwear', label: 'Outerwear', icon: '\u25A3', categories: ['outerwear'] },
-    { id: 'overshirt', label: 'Overshirt', icon: '\u25EB', categories: ['top', 'outerwear'] },
-    { id: 'top',       label: 'Top',       icon: '\u25C7', categories: ['top'] },
-    { id: 'bottom',    label: 'Bottom',    icon: '\u2551', categories: ['bottom'] },
-    { id: 'shoes',     label: 'Shoes',     icon: '\u25AD', categories: ['shoes'] }
+    { id: 'outerwear', label: 'Outerwear', categories: ['outerwear'] },
+    { id: 'overshirt', label: 'Overshirt', categories: ['top', 'outerwear'] },
+    { id: 'top',       label: 'Top',       categories: ['top'] },
+    { id: 'bottom',    label: 'Bottom',    categories: ['bottom'] },
+    { id: 'shoes',     label: 'Shoes',     categories: ['shoes'] }
   ];
 
   const SLOT_ORDER_WEIGHT = { shoes: 0, bottom: 1, top: 2, overshirt: 3, outerwear: 4 };
@@ -944,20 +944,20 @@
       const thumbSrc = currentItem ? getThumbUrl(currentItem) : '';
       row.innerHTML = `
         <div class="flex items-center gap-3 min-w-0 flex-1">
-          <div class="w-10 h-10 rounded-lg bg-avatarBg border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
+          <div class="w-10 h-10 rounded-lg ${currentItem && thumbSrc ? 'bg-avatarBg border border-sand' : 'bg-avatarBg/60 border border-dashed border-sand/80'} flex items-center justify-center shrink-0 overflow-hidden p-1">
             ${currentItem && thumbSrc
               ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
-              : `<span class="ui-icon text-base text-taupe/70" aria-hidden="true">${slot.icon}</span>`}
+              : ''}
           </div>
           <div class="min-w-0 flex-1">
-            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe">${escapeHtml(slot.label)} <span class="opacity-70">(${pool.length})</span></div>
-            <div class="text-sm font-semibold text-espresso truncate">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
+            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe leading-tight">${escapeHtml(slot.label)} <span class="opacity-70">(${pool.length})</span></div>
+            <div class="text-sm font-semibold text-espresso truncate mt-0.5">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
           </div>
         </div>
-        <div class="flex items-center gap-1.5">
-          <button data-slot="${escapeHtml(slot.id)}" data-dir="-1" class="cycle-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
-          <button data-slot="${escapeHtml(slot.id)}" data-dir="1" class="cycle-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
-          <button data-slot="${escapeHtml(slot.id)}" class="clear-slot-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-sm flex items-center justify-center transition" title="Remove"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" data-slot="${escapeHtml(slot.id)}" data-dir="-1" aria-label="Previous ${escapeHtml(slot.label)}" class="cycle-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u2039</span></button>
+          <button type="button" data-slot="${escapeHtml(slot.id)}" data-dir="1" aria-label="Next ${escapeHtml(slot.label)}" class="cycle-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u203A</span></button>
+          <button type="button" data-slot="${escapeHtml(slot.id)}" aria-label="Remove ${escapeHtml(slot.label)}" class="clear-slot-btn slot-step-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-8 h-8 rounded-full text-sm transition" title="Remove"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
       frag.appendChild(row);
@@ -978,27 +978,27 @@
       }`;
       const reorderBtns = accCount > 1 ? `
         <div class="flex flex-col gap-0.5 mr-0.5">
-          <button data-acc-idx="${idx}" data-move="-1" class="move-acc-btn text-[10px] leading-none text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === 0 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === 0 ? 'disabled' : ''} title="Move behind"><span class="ui-icon" aria-hidden="true">\u2191</span></button>
-          <button data-acc-idx="${idx}" data-move="1" class="move-acc-btn text-[10px] leading-none text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === accCount - 1 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === accCount - 1 ? 'disabled' : ''} title="Move in front"><span class="ui-icon" aria-hidden="true">\u2193</span></button>
+          <button type="button" data-acc-idx="${idx}" data-move="-1" class="move-acc-btn slot-step-btn text-[10px] text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === 0 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === 0 ? 'disabled' : ''} title="Move behind"><span class="ui-icon" aria-hidden="true">\u2191</span></button>
+          <button type="button" data-acc-idx="${idx}" data-move="1" class="move-acc-btn slot-step-btn text-[10px] text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === accCount - 1 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === accCount - 1 ? 'disabled' : ''} title="Move in front"><span class="ui-icon" aria-hidden="true">\u2193</span></button>
         </div>
       ` : '';
       row.innerHTML = `
         <div class="flex items-center gap-3 min-w-0 flex-1">
-          <div class="w-10 h-10 rounded-lg bg-avatarBg border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
+          <div class="w-10 h-10 rounded-lg ${currentItem && thumbSrc ? 'bg-avatarBg border border-sand' : 'bg-avatarBg/60 border border-dashed border-sand/80'} flex items-center justify-center shrink-0 overflow-hidden p-1">
             ${currentItem && thumbSrc
               ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
-              : '<span class="ui-icon text-base text-taupe/70" aria-hidden="true">\u2726</span>'}
+              : ''}
           </div>
           <div class="min-w-0 flex-1">
-            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe">${escapeHtml(label)} <span class="opacity-70">(${pool.length})</span></div>
-            <div class="text-sm font-semibold text-espresso truncate">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
+            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe leading-tight">${escapeHtml(label)} <span class="opacity-70">(${pool.length})</span></div>
+            <div class="text-sm font-semibold text-espresso truncate mt-0.5">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
           </div>
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex items-center gap-1.5 shrink-0">
           ${reorderBtns}
-          <button data-acc-idx="${idx}" data-dir="-1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
-          <button data-acc-idx="${idx}" data-dir="1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
-          <button data-acc-idx="${idx}" class="remove-acc-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-sm flex items-center justify-center transition" title="${accCount > 1 ? 'Remove slot' : 'Clear'}"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
+          <button type="button" data-acc-idx="${idx}" data-dir="-1" aria-label="Previous ${escapeHtml(label)}" class="cycle-acc-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u2039</span></button>
+          <button type="button" data-acc-idx="${idx}" data-dir="1" aria-label="Next ${escapeHtml(label)}" class="cycle-acc-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u203A</span></button>
+          <button type="button" data-acc-idx="${idx}" aria-label="${accCount > 1 ? 'Remove slot' : 'Clear'}" class="remove-acc-btn slot-step-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-8 h-8 rounded-full text-sm transition" title="${accCount > 1 ? 'Remove slot' : 'Clear'}"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
       frag.appendChild(row);
@@ -1953,15 +1953,15 @@
 
     $('fitSubModeBar').className = `grid gap-1 bg-linen p-1 rounded-xl border border-sand ${canMaskUnder ? 'grid-cols-4' : 'grid-cols-3'}`;
     $('modeMaskUnderBtn').classList.toggle('hidden', !canMaskUnder);
-    $('modeMaskUnderBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u25EB</span> ${activeSlot === 'overshirt' ? 'Mask Top' : 'Mask Under'}`;
+    $('modeMaskUnderBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u25EB</span><span>${activeSlot === 'overshirt' ? 'Mask Top' : 'Mask Under'}</span>`;
 
-    $('modeBoxBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isBox ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
-    $('modeWarpBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${
+    $('modeBoxBtn').className = `icon-btn text-xs font-medium py-1.5 rounded-lg transition ${isBox ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeWarpBtn').className = `icon-btn text-xs font-medium py-1.5 rounded-lg transition ${
       isSplit ? 'opacity-40 cursor-not-allowed text-taupe' : (isWarp ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso')
     }`;
     $('modeWarpBtn').disabled = isSplit;
-    $('modeEraseBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isErase ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
-    $('modeMaskUnderBtn').className = `${canMaskUnder ? '' : 'hidden '}text-xs font-medium py-1.5 rounded-lg transition ${isMaskUnder ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeEraseBtn').className = `icon-btn text-xs font-medium py-1.5 rounded-lg transition ${isErase ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeMaskUnderBtn').className = `${canMaskUnder ? '' : 'hidden '}icon-btn text-xs font-medium py-1.5 rounded-lg transition ${isMaskUnder ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
 
     $('itemRotationRow').classList.toggle('hidden', !(isBox && !isSplit));
     $('itemRotSlider').value = selected.rotation || 0;
@@ -1969,11 +1969,11 @@
 
     $('pairModeSection').classList.toggle('hidden', !(isBox && canPair));
     if (canPair) {
-      $('pairModeTitle').innerHTML = `<span class="ui-icon" aria-hidden="true">\u29C9</span> ${isShoes ? 'Shoe Pair Mode' : 'Pair / Mirror Mode'}`;
+      $('pairModeTitle').innerHTML = `<span class="ui-icon" aria-hidden="true">\u29C9</span><span>${isShoes ? 'Shoe Pair Mode' : 'Pair / Mirror Mode'}</span>`;
       const pMode = selected.split_config ? selected.split_config.mode : 'single';
-      $('pairSingleBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'single' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
-      $('pairSplitBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'split' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
-      $('pairMirrorBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'mirror' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairSingleBtn').className = `icon-btn text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'single' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairSplitBtn').className = `icon-btn text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'split' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairMirrorBtn').className = `icon-btn text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'mirror' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
 
       $('pairActiveControls').classList.toggle('hidden', !isSplit);
       if (isSplit) {
@@ -1993,11 +1993,11 @@
       }
     }
 
-    $('clearEraseBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u00D7</span> ${
+    $('clearEraseBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u00D7</span><span>${
       isMaskUnder
         ? (activeSlot === 'overshirt' ? 'Clear Top Mask' : 'Clear Under Mask')
         : 'Clear Avatar Mask'
-    }`;
+    }</span>`;
 
     $('mirrorControlRow').classList.toggle('hidden', isBox && !isSplit);
     $('eraserControls').classList.toggle('hidden', !isAnyErase);
@@ -2088,8 +2088,8 @@
           <button class="load-outfit-btn flex-1 text-xs font-medium bg-ivory hover:bg-berry hover:text-onAccent text-berry border border-berryEdge py-1.5 rounded-xl transition">
             Wear
           </button>
-          <button class="edit-outfit-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-3 py-1.5 rounded-xl transition">
-            <span class="ui-icon" aria-hidden="true">\u270E</span> Edit
+          <button class="edit-outfit-btn icon-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-3 py-1.5 rounded-xl transition">
+            <span class="ui-icon" aria-hidden="true">\u270E</span><span>Edit</span>
           </button>
         </div>
       `;
@@ -2178,7 +2178,7 @@
       const row = document.createElement('div');
       row.className = 'flex items-center gap-2';
       row.innerHTML = `
-        <label class="text-xs text-taupe w-24 shrink-0"><span class="ui-icon" aria-hidden="true">${slot.icon}</span> ${escapeHtml(slot.label)}</label>
+        <label class="text-xs text-taupe w-24 shrink-0">${escapeHtml(slot.label)}</label>
         <select data-modal-slot="${escapeHtml(slot.id)}" class="modal-slot-select flex-1 min-w-0 bg-ivory border border-sand rounded-lg px-2.5 py-1.5 text-xs text-espresso focus:outline-none focus:border-berry">
           <option value="">None</option>
           ${pool.map(i => `<option value="${escapeHtml(i.id)}" ${String(i.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(i.name)}</option>`).join('')}
@@ -2204,11 +2204,11 @@
       const row = document.createElement('div');
       row.className = 'flex items-center gap-1.5';
       const reorderBtns = accCount > 1 ? `
-        <button type="button" data-m-acc-idx="${idx}" data-move="-1" class="modal-acc-move text-[10px] text-taupe hover:text-berry px-1 py-1 rounded ${idx === 0 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === 0 ? 'disabled' : ''} title="Move behind"><span class="ui-icon" aria-hidden="true">\u2191</span></button>
-        <button type="button" data-m-acc-idx="${idx}" data-move="1" class="modal-acc-move text-[10px] text-taupe hover:text-berry px-1 py-1 rounded ${idx === accCount - 1 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === accCount - 1 ? 'disabled' : ''} title="Move in front"><span class="ui-icon" aria-hidden="true">\u2193</span></button>
+        <button type="button" data-m-acc-idx="${idx}" data-move="-1" class="modal-acc-move slot-step-btn text-[10px] text-taupe hover:text-berry px-1 py-1 rounded ${idx === 0 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === 0 ? 'disabled' : ''} title="Move behind"><span class="ui-icon" aria-hidden="true">\u2191</span></button>
+        <button type="button" data-m-acc-idx="${idx}" data-move="1" class="modal-acc-move slot-step-btn text-[10px] text-taupe hover:text-berry px-1 py-1 rounded ${idx === accCount - 1 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === accCount - 1 ? 'disabled' : ''} title="Move in front"><span class="ui-icon" aria-hidden="true">\u2193</span></button>
       ` : '';
       row.innerHTML = `
-        <label class="text-xs text-taupe w-24 shrink-0"><span class="ui-icon" aria-hidden="true">\u2726</span> ${escapeHtml(label)}</label>
+        <label class="text-xs text-taupe w-24 shrink-0">${escapeHtml(label)}</label>
         <select data-m-acc-idx="${idx}" class="modal-acc-select flex-1 min-w-0 bg-ivory border border-sand rounded-lg px-2.5 py-1.5 text-xs text-espresso focus:outline-none focus:border-berry">
           <option value="">None</option>
           ${accItems.map(i => `<option value="${escapeHtml(i.id)}" ${String(i.id) === String(selectedId) ? 'selected' : ''} ${otherIds.has(i.id) ? 'disabled' : ''}>${escapeHtml(i.name)}</option>`).join('')}
@@ -2343,8 +2343,8 @@
         </div>
         <div class="flex gap-1.5 mt-auto pt-1">
           <button class="try-item-btn flex-1 text-xs font-medium bg-berrySoft hover:bg-berry text-softText hover:text-onAccent py-1.5 rounded-lg transition">Try On</button>
-          <button class="edit-item-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-2.5 py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">\u270E</span> Edit</button>
-          <button class="del-item-btn text-sm font-medium bg-cream hover:bg-berrySoft text-taupe hover:text-berry px-2 py-1.5 rounded-lg border border-sand transition" title="Delete"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
+          <button class="edit-item-btn icon-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-2.5 py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">\u270E</span><span>Edit</span></button>
+          <button class="del-item-btn slot-step-btn text-sm font-medium bg-cream hover:bg-berrySoft text-taupe hover:text-berry px-2 py-1.5 rounded-lg border border-sand transition" title="Delete"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
       card.querySelector('.try-item-btn').onclick = () => {
@@ -2525,7 +2525,7 @@
     const precip = Number(data.daily.precipitation_probability_max || 0);
     const precipWrap = $('weatherPrecipWrap');
     if (precip >= 20) {
-      $('weatherPrecip').innerHTML = `<span class="ui-icon" aria-hidden="true">\u2602\uFE0E</span> ${Math.round(precip)}%`;
+      $('weatherPrecip').innerHTML = `<span class="ui-icon ui-icon--weather" aria-hidden="true">\u2602\uFE0E</span><span>${Math.round(precip)}%</span>`;
       precipWrap.classList.remove('hidden');
       precipWrap.classList.add('inline-flex');
     } else {
@@ -2572,8 +2572,8 @@
           <div class="text-xs font-semibold text-espresso truncate">${escapeHtml(v.label)}</div>
           <div class="text-[10px] text-taupe leading-tight">${escapeHtml(v.desc)}</div>
           <div class="flex items-center gap-1.5 pt-0.5">
-            <label class="cursor-pointer bg-cream hover:bg-berrySoft text-berry border border-berryEdge text-[11px] font-medium px-2.5 py-0.5 rounded-lg transition">
-              <span class="ui-icon" aria-hidden="true">\u21E7</span> ${currentUrl ? 'Replace' : 'Upload'}
+            <label class="icon-btn cursor-pointer bg-cream hover:bg-berrySoft text-berry border border-berryEdge text-[11px] font-medium px-2.5 py-0.5 rounded-lg transition">
+              <span class="ui-icon" aria-hidden="true">\u21E7</span><span>${currentUrl ? 'Replace' : 'Upload'}</span>
               <input type="file" data-avatar-variant="${escapeHtml(v.id)}" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" class="avatar-variant-input hidden" />
             </label>
             ${v.clearable && currentUrl
@@ -3012,8 +3012,8 @@
       });
       state.items = state.items.map(i => i.id === updated.id ? updated : i);
       rebuildItemIndex();
-      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span> Saved';
-      setTimeout(() => { btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span> Save Item Position'; }, 1200);
+      btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Saved</span>';
+      setTimeout(() => { btn.innerHTML = '<span class="ui-icon" aria-hidden="true">\u2713</span><span>Save Item Position</span>'; }, 1200);
     } catch (err) {
       alert(err.message);
     }
