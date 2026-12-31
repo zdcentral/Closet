@@ -21,7 +21,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY server.js ./
-COPY public/index.html public/app.js ./public/
+COPY public/index.html public/app.js public/logo.webp public/favicon.png public/apple-touch-icon.png ./public/
 COPY --from=css-builder /app/public/styles.css ./public/styles.css
 
 RUN mkdir -p /app/data/uploads && chown -R node:node /app
