@@ -86,6 +86,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_outfits_created_at ON outfits(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_outfit_photos_created_at ON outfit_photos(created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_outfit_photos_outfit_id ON outfit_photos(outfit_id);
+  CREATE INDEX IF NOT EXISTS idx_outfit_photos_outfit_created ON outfit_photos(outfit_id, created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_photo_items_item_id ON photo_items(item_id);
 `);
 
@@ -119,16 +120,13 @@ if (!outfitCols.has('slots')) {
 // Precompiled prepared statements for fast request handling
 const stmts = {
   healthCheck: db.prepare('SELECT 1 AS ok'),
-  getAvatar: db.prepare("SELECT value FROM settings WHERE key = 'avatar_path'"),
-  upsertAvatar: db.prepare(
-    "INSERT INTO settings (key, value) VALUES ('avatar_path', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  ),
   getSetting: db.prepare('SELECT value FROM settings WHERE key = ?'),
   upsertSetting: db.prepare(
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   ),
   deleteSetting: db.prepare('DELETE FROM settings WHERE key = ?'),
   listItems: db.prepare('SELECT * FROM items ORDER BY created_at DESC, id DESC'),
+  listItemSummaries: db.prepare('SELECT id, name, category, thumb_path, image_path FROM items ORDER BY created_at DESC, id DESC'),
   getItemById: db.prepare('SELECT * FROM items WHERE id = ?'),
   insertItem: db.prepare(`
     INSERT INTO items (
@@ -141,6 +139,11 @@ const stmts = {
   updateItem: db.prepare(`
     UPDATE items
     SET name = ?, category = ?, seasons = ?, color = ?, warmth = ?, location = ?
+    WHERE id = ?
+  `),
+  updateItemClearSplit: db.prepare(`
+    UPDATE items
+    SET name = ?, category = ?, seasons = ?, color = ?, warmth = ?, location = ?, split_config = NULL
     WHERE id = ?
   `),
   updateItemTransform: db.prepare(`
@@ -207,15 +210,21 @@ const stmts = {
     WHERE id = ?
   `),
   deletePhoto: db.prepare('DELETE FROM outfit_photos WHERE id = ?'),
-  listAllPhotoItems: db.prepare('SELECT photo_id, item_id FROM photo_items ORDER BY rowid ASC'),
   listPhotoItemsByPhoto: db.prepare('SELECT item_id FROM photo_items WHERE photo_id = ? ORDER BY rowid ASC'),
   insertPhotoItem: db.prepare('INSERT OR IGNORE INTO photo_items (photo_id, item_id) VALUES (?, ?)'),
   deletePhotoItemsByPhoto: db.prepare('DELETE FROM photo_items WHERE photo_id = ?'),
   countPhotosByItem: db.prepare('SELECT item_id, COUNT(*) AS cnt FROM photo_items GROUP BY item_id'),
+  countPhotosForItem: db.prepare('SELECT COUNT(*) AS cnt FROM photo_items WHERE item_id = ?'),
   listOutfitPhotoSummaries: db.prepare(`
     SELECT id, filename, outfit_id
     FROM outfit_photos
     WHERE outfit_id IS NOT NULL
+    ORDER BY created_at DESC, id DESC
+  `),
+  listOutfitPhotoSummariesByOutfit: db.prepare(`
+    SELECT id, filename
+    FROM outfit_photos
+    WHERE outfit_id = ?
     ORDER BY created_at DESC, id DESC
   `)
 };
@@ -270,11 +279,13 @@ const STYLES_HASH = fileHash8(path.join(PUBLIC_DIR, 'styles.css'));
 const APP_JS_HASH = fileHash8(path.join(PUBLIC_DIR, 'app.js'));
 const LOGO_HASH = fileHash8(path.join(PUBLIC_DIR, 'logo.webp'));
 const FAVICON_HASH = fileHash8(path.join(PUBLIC_DIR, 'favicon.png'));
+const APPLE_TOUCH_HASH = fileHash8(path.join(PUBLIC_DIR, 'apple-touch-icon.png'));
 const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
   .replace('/styles.css', `/styles.css?v=${STYLES_HASH}`)
   .replace('/app.js', `/app.js?v=${APP_JS_HASH}`)
   .replace('/logo.webp', `/logo.webp?v=${LOGO_HASH}`)
-  .replace('/favicon.png', `/favicon.png?v=${FAVICON_HASH}`);
+  .replace('/favicon.png', `/favicon.png?v=${FAVICON_HASH}`)
+  .replace('/apple-touch-icon.png', `/apple-touch-icon.png?v=${APPLE_TOUCH_HASH}`);
 
 const INLINE_SCRIPT_HASHES = [];
 for (const match of INDEX_HTML.matchAll(/<script(?![^>]*\bsrc\b)[^>]*>([\s\S]*?)<\/script>/gi)) {
@@ -381,7 +392,10 @@ app.use(
     etag: true,
     index: false,
     setHeaders(res, filePath) {
-      if (filePath.endsWith('.html') || filePath.endsWith('.css') || filePath.endsWith('.js')) {
+      const hasVersion = Boolean(res.req && res.req.query && typeof res.req.query.v === 'string' && res.req.query.v.length > 0);
+      if (hasVersion && !filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (filePath.endsWith('.html') || filePath.endsWith('.css') || filePath.endsWith('.js')) {
         res.setHeader('Cache-Control', 'no-cache');
       }
     }
@@ -739,8 +753,14 @@ const PAIR_MODE_CATEGORIES = new Set(['shoes', 'accessory']);
 
 const parseItem = (row) => {
   const { crop_top: _legacyCropTop, crop_bottom: _legacyCropBottom, ...rest } = row;
+  const defaultZ = CATEGORY_DEFAULTS[row.category]?.z_index ?? 20;
+  const rawZ = row.z_index;
+  const zIndex = (rawZ !== null && rawZ !== undefined && Number.isFinite(Number(rawZ)) && Number(rawZ) > 0)
+    ? Number(rawZ)
+    : defaultZ;
   return {
     ...rest,
+    z_index: zIndex,
     thumb_path: row.thumb_path || row.image_path,
     seasons: safeJsonParse(row.seasons, []),
     rotation: Number(row.rotation) || 0,
@@ -753,20 +773,37 @@ const parseItem = (row) => {
   };
 };
 
-function getItemsMap() {
+function getItemSummariesMap() {
   const map = new Map();
-  for (const row of stmts.listItems.all()) {
+  for (const row of stmts.listItemSummaries.all()) {
     map.set(row.id, row);
   }
   return map;
+}
+
+function pruneSlotsByItemsMap(slots, itemsMap) {
+  if (!itemsMap) return slots;
+  const keep = (id) => (id && itemsMap.has(id) ? id : null);
+  return {
+    shoes: keep(slots.shoes),
+    bottom: keep(slots.bottom),
+    top: keep(slots.top),
+    overshirt: keep(slots.overshirt),
+    outerwear: keep(slots.outerwear),
+    accessory_ids: (slots.accessory_ids || []).filter(id => itemsMap.has(id))
+  };
 }
 
 const parseOutfit = (row, itemsMap = null) => {
   const rawItemIds = safeJsonParse(row.item_ids, []);
   const itemIds = Array.isArray(rawItemIds) ? rawItemIds : [];
   const parsedSlots = row.slots ? parseOutfitSlots(safeJsonParse(row.slots, null)) : null;
-  const slots = parsedSlots || deriveSlotsFromItemIds(itemIds, itemsMap || getItemsMap());
-  const normalizedItemIds = parsedSlots ? flattenSlotsToItemIds(slots) : itemIds;
+  const resolvedMap = itemsMap || getItemSummariesMap();
+  const rawSlots = parsedSlots || deriveSlotsFromItemIds(itemIds, resolvedMap);
+  const slots = pruneSlotsByItemsMap(rawSlots, resolvedMap);
+  const normalizedItemIds = parsedSlots
+    ? flattenSlotsToItemIds(slots)
+    : itemIds.filter(id => resolvedMap.has(id));
 
   return {
     ...row,
@@ -928,12 +965,13 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
 
-    const name = sanitizeString(req.body.name, 100);
-    const category = typeof req.body.category === 'string' ? req.body.category.trim() : '';
-    const color = sanitizeString(req.body.color, 60, '');
-    const location = sanitizeString(req.body.location, 80, 'Main Closet') || 'Main Closet';
-    const warmth = parseWarmth(req.body.warmth);
-    const seasons = parseSeasons(req.body.seasons ?? '[]');
+    const body = req.body || {};
+    const name = sanitizeString(body.name, 100);
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    const color = sanitizeString(body.color, 60, '');
+    const location = sanitizeString(body.location, 80, 'Main Closet') || 'Main Closet';
+    const warmth = parseWarmth(body.warmth);
+    const seasons = parseSeasons(body.seasons ?? '[]');
 
     if (!name) return res.status(400).json({ error: 'Valid item name is required' });
     if (!ALLOWED_CATEGORIES.has(category)) {
@@ -969,7 +1007,7 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
     }
 
     const created = stmts.getItemById.get(info.lastInsertRowid);
-    res.status(201).json(parseItem(created));
+    res.status(201).json({ ...parseItem(created), photo_count: 0 });
   } catch (err) {
     next(err);
   }
@@ -979,12 +1017,13 @@ app.put('/api/items/:id', (req, res) => {
   const id = parsePositiveId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid item ID' });
 
-  const name = sanitizeString(req.body.name, 100);
-  const category = typeof req.body.category === 'string' ? req.body.category.trim() : '';
-  const color = sanitizeString(req.body.color, 60, '');
-  const location = sanitizeString(req.body.location, 80, '');
-  const warmth = parseWarmth(req.body.warmth);
-  const seasons = parseSeasons(req.body.seasons ?? []);
+  const body = req.body || {};
+  const name = sanitizeString(body.name, 100);
+  const category = typeof body.category === 'string' ? body.category.trim() : '';
+  const color = sanitizeString(body.color, 60, '');
+  const location = sanitizeString(body.location, 80, '');
+  const warmth = parseWarmth(body.warmth);
+  const seasons = parseSeasons(body.seasons ?? []);
 
   if (!name) return res.status(400).json({ error: 'Valid item name is required' });
   if (!ALLOWED_CATEGORIES.has(category)) {
@@ -994,7 +1033,10 @@ app.put('/api/items/:id', (req, res) => {
     return res.status(400).json({ error: 'Invalid item fields' });
   }
 
-  const result = stmts.updateItem.run(
+  const updateStmt = PAIR_MODE_CATEGORIES.has(category)
+    ? stmts.updateItem
+    : stmts.updateItemClearSplit;
+  const result = updateStmt.run(
     name,
     category,
     JSON.stringify(seasons),
@@ -1006,7 +1048,7 @@ app.put('/api/items/:id', (req, res) => {
   if (result.changes === 0) return res.status(404).json({ error: 'Item not found' });
 
   const updated = stmts.getItemById.get(id);
-  const photoCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM photo_items WHERE item_id = ?').get(id);
+  const photoCountRow = stmts.countPhotosForItem.get(id);
   res.json({ ...parseItem(updated), photo_count: photoCountRow ? photoCountRow.cnt : 0 });
 });
 
@@ -1027,7 +1069,11 @@ app.patch('/api/items/:id/transform', (req, res) => {
     ? (body.height === null ? null : Number(body.height))
     : (existing.height !== null && existing.height !== undefined ? Number(existing.height) : null);
   const rotation = has('rotation') ? Number(body.rotation) : Number(existing.rotation || 0);
-  const z_index = has('z_index') ? Number(body.z_index) : Number(existing.z_index);
+  const defaultZ = CATEGORY_DEFAULTS[existing.category]?.z_index ?? 20;
+  const existingZ = (existing.z_index !== null && existing.z_index !== undefined && Number(existing.z_index) > 0)
+    ? Number(existing.z_index)
+    : defaultZ;
+  const z_index = has('z_index') ? Number(body.z_index) : existingZ;
 
   if (
     !isFiniteInRange(offset_x, -200, 300) ||
@@ -1051,7 +1097,9 @@ app.patch('/api/items/:id/transform', (req, res) => {
     : (existing.layer_mask ? safeJsonParse(existing.layer_mask, []) : []);
   const split_config = has('split_config')
     ? validateSplitConfig(body.split_config)
-    : (existing.split_config ? safeJsonParse(existing.split_config, null) : null);
+    : (PAIR_MODE_CATEGORIES.has(existing.category) && existing.split_config
+      ? safeJsonParse(existing.split_config, null)
+      : null);
 
   if (
     warp_points === undefined ||
@@ -1083,7 +1131,7 @@ app.patch('/api/items/:id/transform', (req, res) => {
   );
 
   const updated = stmts.getItemById.get(id);
-  const photoCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM photo_items WHERE item_id = ?').get(id);
+  const photoCountRow = stmts.countPhotosForItem.get(id);
   res.json({ ...parseItem(updated), photo_count: photoCountRow ? photoCountRow.cnt : 0 });
 });
 
@@ -1108,7 +1156,7 @@ app.delete('/api/items/:id', async (req, res, next) => {
   }
 });
 
-function resolveOutfitItemsAndSlots(body) {
+function resolveOutfitItemsAndSlots(body, itemsMap = null) {
   const rawSlots = body.slots;
   if (rawSlots !== undefined && rawSlots !== null) {
     const slots = parseOutfitSlots(rawSlots);
@@ -1120,16 +1168,18 @@ function resolveOutfitItemsAndSlots(body) {
 
   const item_ids = parseItemIds(body.item_ids);
   if (!item_ids) return null;
-  const slots = deriveSlotsFromItemIds(item_ids, getItemsMap());
+  const slots = deriveSlotsFromItemIds(item_ids, itemsMap || getItemSummariesMap());
   return { slots, item_ids };
 }
 
 app.post('/api/outfits', (req, res) => {
-  const name = sanitizeString(req.body.name, 100);
-  const resolved = resolveOutfitItemsAndSlots(req.body || {});
-  const seasons = parseSeasons(req.body.seasons ?? []);
-  const tags = parseTags(req.body.tags);
-  const notes = sanitizeString(req.body.notes, 300, '');
+  const body = req.body || {};
+  const itemsMap = getItemSummariesMap();
+  const name = sanitizeString(body.name, 100);
+  const resolved = resolveOutfitItemsAndSlots(body, itemsMap);
+  const seasons = parseSeasons(body.seasons ?? []);
+  const tags = parseTags(body.tags);
+  const notes = sanitizeString(body.notes, 300, '');
 
   if (!name || !resolved) {
     return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
@@ -1148,17 +1198,19 @@ app.post('/api/outfits', (req, res) => {
   );
 
   const created = stmts.getOutfitById.get(info.lastInsertRowid);
-  res.status(201).json(parseOutfit(created));
+  res.status(201).json({ ...parseOutfit(created, itemsMap), photo_count: 0, photo_thumb: null });
 });
 
 app.put('/api/outfits/:id', (req, res) => {
   const id = parsePositiveId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid outfit ID' });
 
-  const name = sanitizeString(req.body.name, 100);
-  const resolved = resolveOutfitItemsAndSlots(req.body || {});
-  const tags = parseTags(req.body.tags);
-  const notes = sanitizeString(req.body.notes, 300, '');
+  const body = req.body || {};
+  const itemsMap = getItemSummariesMap();
+  const name = sanitizeString(body.name, 100);
+  const resolved = resolveOutfitItemsAndSlots(body, itemsMap);
+  const tags = parseTags(body.tags);
+  const notes = sanitizeString(body.notes, 300, '');
 
   if (!name || !resolved) {
     return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
@@ -1178,14 +1230,20 @@ app.put('/api/outfits/:id', (req, res) => {
   if (result.changes === 0) return res.status(404).json({ error: 'Outfit not found' });
 
   const updated = stmts.getOutfitById.get(id);
-  res.json(parseOutfit(updated));
+  const photoRows = stmts.listOutfitPhotoSummariesByOutfit.all(id);
+  res.json({
+    ...parseOutfit(updated, itemsMap),
+    photo_count: photoRows.length,
+    photo_thumb: photoRows.length ? `/uploads/${path.basename(photoRows[0].filename)}` : null
+  });
 });
 
 app.delete('/api/outfits/:id', (req, res) => {
   const id = parsePositiveId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid outfit ID' });
 
-  stmts.deleteOutfit.run(id);
+  const result = stmts.deleteOutfit.run(id);
+  if (result.changes === 0) return res.status(404).json({ error: 'Outfit not found' });
   res.json({ deleted: true });
 });
 
@@ -1222,19 +1280,28 @@ function parsePhotoItemIdsInput(raw) {
 
 function hydratePhotos(rows) {
   if (!rows.length) return [];
-  const itemsMap = getItemsMap();
+  const itemsMap = getItemSummariesMap();
   const tagsByPhoto = new Map();
   if (rows.length === 1) {
     const singleId = rows[0].id;
     tagsByPhoto.set(singleId, stmts.listPhotoItemsByPhoto.all(singleId).map(r => r.item_id));
   } else {
-    for (const row of stmts.listAllPhotoItems.all()) {
-      let arr = tagsByPhoto.get(row.photo_id);
-      if (!arr) {
-        arr = [];
-        tagsByPhoto.set(row.photo_id, arr);
+    const photoIds = rows.map(r => r.id);
+    const CHUNK = 400;
+    for (let i = 0; i < photoIds.length; i += CHUNK) {
+      const slice = photoIds.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => '?').join(',');
+      const tagRows = db
+        .prepare(`SELECT photo_id, item_id FROM photo_items WHERE photo_id IN (${placeholders}) ORDER BY rowid ASC`)
+        .all(...slice);
+      for (const row of tagRows) {
+        let arr = tagsByPhoto.get(row.photo_id);
+        if (!arr) {
+          arr = [];
+          tagsByPhoto.set(row.photo_id, arr);
+        }
+        arr.push(row.item_id);
       }
-      arr.push(row.item_id);
     }
   }
 
@@ -1315,7 +1382,8 @@ app.post('/api/photos', upload.single('image'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No photo uploaded' });
 
-    const rawOutfitId = req.body?.outfit_id;
+    const body = req.body || {};
+    const rawOutfitId = body.outfit_id;
     let outfitId = null;
     let outfitRow = null;
     if (rawOutfitId !== undefined && rawOutfitId !== null && String(rawOutfitId).trim() !== '') {
@@ -1325,19 +1393,19 @@ app.post('/api/photos', upload.single('image'), async (req, res, next) => {
       if (!outfitRow) return res.status(404).json({ error: 'Linked outfit not found' });
     }
 
-    const parsedItems = parsePhotoItemIdsInput(req.body?.item_ids);
+    const parsedItems = parsePhotoItemIdsInput(body.item_ids);
     if (!parsedItems) {
       return res.status(400).json({ error: 'Invalid item_ids' });
     }
 
-    const noteRaw = sanitizeString(req.body?.note, 300, '');
+    const noteRaw = sanitizeString(body.note, 300, '');
     if (noteRaw === null) {
       return res.status(400).json({ error: 'Invalid note' });
     }
     const note = noteRaw || null;
 
     // Auto-tag rule: if outfit_id is provided and item_ids is empty/omitted, populate from outfit items
-    const itemsMap = getItemsMap();
+    const itemsMap = getItemSummariesMap();
     let candidateItemIds = parsedItems.ids;
     if (outfitRow && candidateItemIds.length === 0) {
       candidateItemIds = parseOutfit(outfitRow, itemsMap).item_ids;
@@ -1403,7 +1471,7 @@ app.patch('/api/photos/:id', (req, res) => {
   if (Object.prototype.hasOwnProperty.call(body, 'item_ids')) {
     const parsedItems = parsePhotoItemIdsInput(body.item_ids);
     if (!parsedItems) return res.status(400).json({ error: 'Invalid item_ids' });
-    const itemsMap = getItemsMap();
+    const itemsMap = getItemSummariesMap();
     nextItemIds = [];
     for (const itemId of parsedItems.ids) {
       if (itemsMap.has(itemId) && !nextItemIds.includes(itemId)) {
@@ -1638,35 +1706,39 @@ async function fetchForecastForConfig(config) {
   return payload;
 }
 
-app.get('/api/weather', async (req, res) => {
-  const config = getSavedWeatherConfig();
-  if (!config) {
-    return res.json({ configured: false });
-  }
-
-  const cacheKey = getWeatherCacheKey(config);
-  if (
-    weatherCache.data &&
-    weatherCache.key === cacheKey &&
-    Date.now() - weatherCache.fetchedAt < WEATHER_CACHE_TTL_MS
-  ) {
-    return res.json(weatherCache.data);
-  }
-
+app.get('/api/weather', async (req, res, next) => {
   try {
-    const fresh = await fetchForecastForConfig(config);
-    return res.json(fresh);
-  } catch (err) {
-    console.warn('Weather fetch failed:', err.message);
-    if (weatherCache.data && weatherCache.key === cacheKey) {
-      return res.json({ ...weatherCache.data, stale: true });
+    const config = getSavedWeatherConfig();
+    if (!config) {
+      return res.json({ configured: false });
     }
-    return res.json({
-      configured: true,
-      available: false,
-      location: config,
-      error: err.message
-    });
+
+    const cacheKey = getWeatherCacheKey(config);
+    if (
+      weatherCache.data &&
+      weatherCache.key === cacheKey &&
+      Date.now() - weatherCache.fetchedAt < WEATHER_CACHE_TTL_MS
+    ) {
+      return res.json(weatherCache.data);
+    }
+
+    try {
+      const fresh = await fetchForecastForConfig(config);
+      return res.json(fresh);
+    } catch (err) {
+      console.warn('Weather fetch failed:', err.message);
+      if (weatherCache.data && weatherCache.key === cacheKey) {
+        return res.json({ ...weatherCache.data, stale: true });
+      }
+      return res.json({
+        configured: true,
+        available: false,
+        location: config,
+        error: err.message
+      });
+    }
+  } catch (err) {
+    next(err);
   }
 });
 
@@ -1762,15 +1834,34 @@ app.use((err, req, res, next) => {
 
 const server = app.listen(PORT, () => console.log(`Dressform running on port ${PORT}`));
 
+let isShuttingDown = false;
+function closeDbAndExit(code = 0) {
+  try {
+    db.close();
+  } catch {
+    // ignore close errors during exit
+  }
+  process.exit(code);
+}
+
 function shutdown() {
-  server.close(() => {
-    try {
-      db.close();
-    } catch {
-      // ignore close errors during exit
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  const forceTimer = setTimeout(() => {
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
     }
-    process.exit(0);
+    closeDbAndExit(0);
+  }, 5000);
+  if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+  server.close(() => {
+    clearTimeout(forceTimer);
+    closeDbAndExit(0);
   });
+  if (typeof server.closeIdleConnections === 'function') {
+    server.closeIdleConnections();
+  }
 }
 
 process.on('SIGTERM', shutdown);

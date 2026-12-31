@@ -1,14 +1,6 @@
 (() => {
   'use strict';
 
-  const CATEGORIES = [
-    { id: 'outerwear', label: 'Outerwear', icon: '\u25A3' },
-    { id: 'top',       label: 'Top',       icon: '\u25C7' },
-    { id: 'bottom',    label: 'Bottom',    icon: '\u2551' },
-    { id: 'shoes',     label: 'Shoes',     icon: '\u25AD' },
-    { id: 'accessory', label: 'Accessory', icon: '\u2726' }
-  ];
-
   const DEFAULT_OUTFIT_TAGS = ['Work', 'Casual', 'Comfy', 'Cute', 'Date Night'];
 
   const HEADER_AFFIRMATIONS = [
@@ -196,7 +188,9 @@
   let isDraggingWarp = false;
 
   const imageCache = new Map();
+  const failedImageUrls = new Set();
   const warpedCache = new Map(); // item.id -> { key, canvas }
+  let activeDragCleanup = null;
 
   // Active overlay DOM references for zero-allocation in-place updates during drags
   let overlayRefs = null;
@@ -263,8 +257,14 @@
   function evictItemCaches(item) {
     if (!item) return;
     warpedCache.delete(item.id);
-    if (item.image_path) imageCache.delete(item.image_path);
-    if (item.thumb_path) imageCache.delete(item.thumb_path);
+    if (item.image_path) {
+      imageCache.delete(item.image_path);
+      failedImageUrls.delete(item.image_path);
+    }
+    if (item.thumb_path) {
+      imageCache.delete(item.thumb_path);
+      failedImageUrls.delete(item.thumb_path);
+    }
   }
 
   function scheduleStageRender({ avatar = false, clothing = false, overlay = false } = {}) {
@@ -356,6 +356,8 @@
     return item.category === 'outerwear';
   }
 
+  const DIRECT_EQUIP_SLOTS = new Set(['outerwear', 'top', 'bottom', 'shoes']);
+
   function equipItemForTryOn(item) {
     if (!item) return;
     if (item.category === 'accessory') {
@@ -369,6 +371,7 @@
       }
       return;
     }
+    if (!DIRECT_EQUIP_SLOTS.has(item.category)) return;
     equipped[item.category] = item.id;
     if (equipped.overshirt === item.id) equipped.overshirt = null;
   }
@@ -383,18 +386,67 @@
     if (!equipped.accessories.length) equipped.accessories = [null];
   }
 
+  function isItemCompatibleWithSlot(item, slotId) {
+    if (!item) return false;
+    if (slotId === 'accessory') return item.category === 'accessory';
+    const def = CLOTHING_SLOTS.find(s => s.id === slotId);
+    return Boolean(def && def.categories.includes(item.category));
+  }
+
+  function reconcileEquippedCategory(item) {
+    if (!item) return;
+    const currentSlot = getEquippedSlotForItem(item.id);
+    if (!currentSlot) return;
+    if (!isItemCompatibleWithSlot(item, currentSlot)) {
+      removeItemFromEquipped(item.id);
+      equipItemForTryOn(item);
+    }
+    if (selectedFitItemId === item.id) {
+      if (fitSubMode === 'mask_under' && !canItemMaskUnder(item)) fitSubMode = 'box';
+      if (fitSubMode === 'warp' && item.split_config) fitSubMode = 'box';
+    }
+  }
+
+  function pruneEquippedMissingItems() {
+    for (const slot of CLOTHING_SLOTS) {
+      const id = equipped[slot.id];
+      if (!id) continue;
+      const item = getItemById(id);
+      if (!item || !slot.categories.includes(item.category)) {
+        equipped[slot.id] = null;
+      }
+    }
+    const validAcc = [];
+    for (const id of equipped.accessories || []) {
+      if (!id) continue;
+      const item = getItemById(id);
+      if (item && item.category === 'accessory' && !validAcc.includes(id)) {
+        validAcc.push(id);
+      }
+    }
+    equipped.accessories = validAcc.length ? validAcc : [null];
+    if (selectedFitItemId && !getItemById(selectedFitItemId)) {
+      selectedFitItemId = null;
+    }
+  }
+
   function normalizeSlotsObject(rawSlots, fallbackItemIds = []) {
     if (rawSlots && typeof rawSlots === 'object') {
-      const acc = Array.isArray(rawSlots.accessory_ids)
-        ? rawSlots.accessory_ids.filter(Boolean)
+      const validId = (id) => (id && getItemById(id) ? id : null);
+      const rawAcc = Array.isArray(rawSlots.accessory_ids)
+        ? rawSlots.accessory_ids
         : (rawSlots.accessory_id ? [rawSlots.accessory_id] : []);
+      const acc = [];
+      for (const id of rawAcc) {
+        if (id && getItemById(id) && !acc.includes(id)) acc.push(id);
+      }
       return {
-        outerwear: rawSlots.outerwear || null,
-        overshirt: rawSlots.overshirt || null,
-        top: rawSlots.top || null,
-        bottom: rawSlots.bottom || null,
-        shoes: rawSlots.shoes || null,
-        accessories: acc.length ? [...acc] : [null]
+        outerwear: validId(rawSlots.outerwear),
+        overshirt: validId(rawSlots.overshirt),
+        top: validId(rawSlots.top),
+        bottom: validId(rawSlots.bottom),
+        shoes: validId(rawSlots.shoes),
+        accessories: acc.length ? acc : [null]
       };
     }
 
@@ -587,16 +639,25 @@
     const bodyStr = JSON.stringify(payload);
 
     if (keepalive) {
+      const useKeepalive = bodyStr.length <= 60000;
       try {
         fetch(url, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: bodyStr,
-          keepalive: true
-        }).catch(() => {});
+          keepalive: useKeepalive
+        })
+          .then(res => {
+            if (!res.ok) dirtyFitItemIds.add(itemId);
+          })
+          .catch(() => {
+            dirtyFitItemIds.add(itemId);
+          })
+          .finally(() => {
+            inFlightFitSaves.delete(itemId);
+          });
       } catch {
-        // Ignore unload fetch errors
-      } finally {
+        dirtyFitItemIds.add(itemId);
         inFlightFitSaves.delete(itemId);
       }
       return true;
@@ -853,8 +914,13 @@
       isDressItem(equipped.bottom)
     );
 
-    const hasTop = Boolean(equipped.top || equipped.overshirt || equipped.outerwear || hasDress);
-    const hasBottom = Boolean(equipped.bottom || hasDress);
+    const hasTop = Boolean(
+      getItemById(equipped.top) ||
+      getItemById(equipped.overshirt) ||
+      getItemById(equipped.outerwear) ||
+      hasDress
+    );
+    const hasBottom = Boolean(getItemById(equipped.bottom) || hasDress);
 
     if (hasTop && hasBottom) return 'full_mannequin';
     if (hasTop) return 'top_mannequin';
@@ -865,7 +931,12 @@
   function getActiveAvatarSrc() {
     const av = state.avatars || {};
     const target = getTargetAvatarVariant();
-    return av[target] || av.base || state.avatar || null;
+    const candidate = av[target] || null;
+    if (candidate && !failedImageUrls.has(candidate)) {
+      return candidate;
+    }
+    const base = av.base || state.avatar || null;
+    return base && !failedImageUrls.has(base) ? base : base;
   }
 
   function getImage(src) {
@@ -873,7 +944,14 @@
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
+      failedImageUrls.delete(src);
       scheduleStageRender({ avatar: isAvatarSrc(src), clothing: true, overlay: fitMode });
+    };
+    img.onerror = () => {
+      failedImageUrls.add(src);
+      if (isAvatarSrc(src)) {
+        scheduleStageRender({ avatar: true });
+      }
     };
     img.src = src;
     imageCache.set(src, img);
@@ -1002,6 +1080,26 @@
     ctx.restore();
   }
 
+  function pruneUnusedCaches() {
+    for (const id of warpedCache.keys()) {
+      if (!itemsById.has(id)) warpedCache.delete(id);
+    }
+    const activeUrls = new Set();
+    const av = state.avatars || {};
+    Object.values(av).forEach(url => { if (url) activeUrls.add(url); });
+    for (let i = 0; i < state.items.length; i++) {
+      const it = state.items[i];
+      if (it.image_path) activeUrls.add(it.image_path);
+      if (it.thumb_path) activeUrls.add(it.thumb_path);
+    }
+    for (const url of imageCache.keys()) {
+      if (!activeUrls.has(url)) imageCache.delete(url);
+    }
+    for (const url of failedImageUrls) {
+      if (!activeUrls.has(url)) failedImageUrls.delete(url);
+    }
+  }
+
   async function loadState({ silent = false } = {}) {
     if (silent && (fitMode || dirtyFitItemIds.size > 0 || inFlightFitSaves.size > 0 || isInteractingWithFit)) {
       return;
@@ -1027,10 +1125,14 @@
       state = data;
       state.avatars = normalizeAvatarsState(data);
       state.avatar = state.avatars.base;
-      if (data.theme) applyTheme(data.theme);
+      if (data.theme) {
+        const settingsOpen = !$('settingsModal').classList.contains('hidden');
+        applyTheme(data.theme, { renderPalette: settingsOpen });
+      }
       preloadAvatarImages();
       rebuildItemIndex();
-      warpedCache.clear();
+      pruneEquippedMissingItems();
+      pruneUnusedCaches();
       updateTabVisibility(activeTab);
       renderAll();
     } catch (err) {
@@ -1117,12 +1219,22 @@
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    const avatarSrc = getActiveAvatarSrc();
+    let avatarSrc = getActiveAvatarSrc();
     if (!avatarSrc) {
       canvas.classList.add('hidden');
       $('avatarGhostImg').classList.add('hidden');
       $('avatarPlaceholder').classList.remove('hidden');
       return;
+    }
+
+    let img = getImage(avatarSrc);
+    if (img.complete && img.naturalWidth === 0) {
+      failedImageUrls.add(avatarSrc);
+      const baseSrc = (state.avatars && state.avatars.base) || state.avatar || null;
+      if (baseSrc && baseSrc !== avatarSrc) {
+        avatarSrc = baseSrc;
+        img = getImage(avatarSrc);
+      }
     }
 
     canvas.classList.remove('hidden');
@@ -1134,7 +1246,6 @@
     }
     ghostImg.classList.toggle('hidden', !(fitMode && fitSubMode === 'erase'));
 
-    const img = getImage(avatarSrc);
     if (!img.complete || img.naturalWidth === 0) return;
 
     const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
@@ -1366,13 +1477,13 @@
     }
   }
 
-  function buildWarpCacheKey(item, h, divs) {
-    const pts = item.warp_points;
+  function buildWarpCacheKey(item, img, h, divs, canvasW, canvasH, ctrlPts) {
     let ptsHash = '';
-    for (let i = 0; i < pts.length; i++) {
-      ptsHash += `${pts[i].x},${pts[i].y};`;
+    for (let i = 0; i < ctrlPts.length; i++) {
+      ptsHash += `${ctrlPts[i].x},${ctrlPts[i].y};`;
     }
-    return `${item.image_path}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${divs}|${ptsHash}`;
+    const splitFlag = (supportsPairMode(item) && item.split_config) ? 1 : 0;
+    return `${item.image_path}|${img.naturalWidth}x${img.naturalHeight}|${canvasW}x${canvasH}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${divs}|${splitFlag}|${ptsHash}`;
   }
 
   function drawWarpedItem(ctx, item, img, canvasW, canvasH) {
@@ -1407,7 +1518,7 @@
 
     const ctrlPts = ensureWarpGrid(item);
     const divs = (isDraggingWarp && item.id === selectedFitItemId) ? RENDER_DIVS_DRAG : RENDER_DIVS;
-    const cacheKey = buildWarpCacheKey(item, h, divs);
+    const cacheKey = buildWarpCacheKey(item, img, h, divs, canvasW, canvasH, ctrlPts);
     let cached = warpedCache.get(item.id);
 
     if (cached && cached.key === cacheKey) {
@@ -1421,6 +1532,9 @@
       c.height = canvasH;
       cached = { key: '', canvas: c };
       warpedCache.set(item.id, cached);
+    } else if (cached.canvas.width !== canvasW || cached.canvas.height !== canvasH) {
+      cached.canvas.width = canvasW;
+      cached.canvas.height = canvasH;
     }
 
     const cctx = cached.canvas.getContext('2d');
@@ -1470,9 +1584,19 @@
     ctx.drawImage(cached.canvas, 0, 0);
   }
 
+  const DEFAULT_CATEGORY_Z = { shoes: 10, bottom: 20, top: 30, outerwear: 40, accessory: 50 };
+
+  function resolveItemZ(item, fallbackZ) {
+    const raw = item && item.z_index;
+    if (raw !== null && raw !== undefined && Number.isFinite(Number(raw)) && Number(raw) > 0) {
+      return Number(raw);
+    }
+    return fallbackZ ?? DEFAULT_CATEGORY_Z[item?.category] ?? 20;
+  }
+
   function getEquippedItemsSorted() {
     const seen = new Set();
-    const clothingEntries = [];
+    const entries = [];
 
     const addClothing = (slot) => {
       const id = equipped[slot];
@@ -1480,10 +1604,10 @@
       const item = getItemById(id);
       if (!item) return;
       seen.add(id);
-      clothingEntries.push({
+      entries.push({
         slot,
         item,
-        effZ: Number(item.z_index) || 0,
+        effZ: resolveItemZ(item),
         weight: SLOT_ORDER_WEIGHT[slot] ?? 0
       });
     };
@@ -1495,9 +1619,9 @@
     addClothing('outerwear');
 
     // Enforce strict inner-to-outer torso z-order: top < overshirt < outerwear
-    const topEntry = clothingEntries.find(e => e.slot === 'top');
-    const overshirtEntry = clothingEntries.find(e => e.slot === 'overshirt');
-    const outerwearEntry = clothingEntries.find(e => e.slot === 'outerwear');
+    const topEntry = entries.find(e => e.slot === 'top');
+    const overshirtEntry = entries.find(e => e.slot === 'overshirt');
+    const outerwearEntry = entries.find(e => e.slot === 'outerwear');
 
     if (overshirtEntry && topEntry && overshirtEntry.effZ <= topEntry.effZ) {
       overshirtEntry.effZ = topEntry.effZ + 0.1;
@@ -1512,21 +1636,24 @@
       }
     }
 
-    clothingEntries.sort((a, b) => (a.effZ - b.effZ) || (a.weight - b.weight));
-
-    const result = clothingEntries.map(e => e.item);
-
-    // Render all accessories on top of clothing layers in exact slot order
+    // Accessories default to z_index 50 (above outerwear 40) with slot-order tiebreaker,
+    // while still honoring custom Z-Index adjustments (e.g., tucking a scarf behind a jacket).
     for (let i = 0; i < equipped.accessories.length; i++) {
       const id = equipped.accessories[i];
       if (!id || seen.has(id)) continue;
       const item = getItemById(id);
       if (!item) continue;
       seen.add(id);
-      result.push(item);
+      entries.push({
+        slot: 'accessory',
+        item,
+        effZ: resolveItemZ(item, 50),
+        weight: 5 + i
+      });
     }
 
-    return result;
+    entries.sort((a, b) => (a.effZ - b.effZ) || (a.weight - b.weight));
+    return entries.map(e => e.item);
   }
 
   function renderClothingCanvas(activeItems) {
@@ -1598,24 +1725,33 @@
     });
   }
 
+  function resolveBoxHeight(target) {
+    if (target.height !== null && target.height !== undefined && Number.isFinite(Number(target.height))) {
+      return Number(target.height);
+    }
+    return getItemHeight(target, target.image_path ? getImage(target.image_path) : null);
+  }
+
   function updateBoxElementStyle(el, target) {
+    const h = resolveBoxHeight(target);
     el.style.left = `${target.offset_x}%`;
     el.style.top = `${target.offset_y}%`;
     el.style.width = `${target.width}%`;
-    el.style.height = `${target.height}%`;
+    el.style.height = `${h}%`;
     el.style.transform = target.rotation ? `rotate(${target.rotation}deg)` : '';
   }
 
   function updateWarpOverlayInPlace(item) {
     if (!overlayRefs || overlayRefs.type !== 'warp') return;
     const pts = item.warp_points;
+    const h = resolveBoxHeight(item);
     const cx = item.offset_x + item.width * 0.5;
-    const cy = item.offset_y + item.height * 0.5;
+    const cy = item.offset_y + h * 0.5;
     const rot = item.rotation || 0;
 
     const stagePt = (pt) => rotateStagePoint(
       item.offset_x + pt.x * item.width,
-      item.offset_y + pt.y * item.height,
+      item.offset_y + pt.y * h,
       cx, cy, rot
     );
 
@@ -1866,6 +2002,7 @@
     } else {
       const pts = ensureWarpGrid(selected);
       selected.warp_points = pts;
+      const warpH = resolveBoxHeight(selected);
 
       const svgNS = 'http://www.w3.org/2000/svg';
       const svg = document.createElementNS(svgNS, 'svg');
@@ -1874,18 +2011,18 @@
       svg.setAttribute('preserveAspectRatio', 'none');
 
       const cx = selected.offset_x + selected.width * 0.5;
-      const cy = selected.offset_y + selected.height * 0.5;
+      const cy = selected.offset_y + warpH * 0.5;
       const rot = selected.rotation || 0;
 
       const stagePt = (pt) => rotateStagePoint(
         selected.offset_x + pt.x * selected.width,
-        selected.offset_y + pt.y * selected.height,
+        selected.offset_y + pt.y * warpH,
         cx, cy, rot
       );
 
       if (mirrorMode) {
         const [ax1, ay1] = rotateStagePoint(cx, selected.offset_y, cx, cy, rot);
-        const [ax2, ay2] = rotateStagePoint(cx, selected.offset_y + selected.height, cx, cy, rot);
+        const [ax2, ay2] = rotateStagePoint(cx, selected.offset_y + warpH, cx, cy, rot);
         const axis = document.createElementNS(svgNS, 'line');
         axis.setAttribute('x1', ax1); axis.setAttribute('y1', ay1);
         axis.setAttribute('x2', ax2); axis.setAttribute('y2', ay2);
@@ -1943,6 +2080,8 @@
   }
 
   function startEraseStroke(e, item, updateCursor) {
+    if (e.isPrimary === false) return;
+    if (activeDragCleanup) activeDragCleanup();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
@@ -1958,6 +2097,7 @@
 
     const firstPt = getPct(e);
     if (!Number.isFinite(firstPt.x) || !Number.isFinite(firstPt.y)) return;
+    const pointerId = e.pointerId;
     const stroke = { r: brushSize, mirror: mirrorMode, pts: [firstPt] };
     item[maskKey].push(stroke);
     isInteractingWithFit = true;
@@ -1967,6 +2107,7 @@
     const above = selectedIdx >= 0 ? activeItems.slice(selectedIdx + 1) : [];
     const clothingCtx = $('clothingCanvas').getContext('2d');
     const avatarCtx = $('avatarCanvas').getContext('2d');
+    let compositeRafId = 0;
 
     if (maskKey === 'layer_mask') {
       // Initial composite prepares underGhostCanvas and scratchCanvas once for the stroke
@@ -1975,7 +2116,16 @@
       stampMaskSegment(avatarCtx, firstPt, null, stroke.r, stroke.mirror, STAGE_W, STAGE_H);
     }
 
+    const scheduleComposite = () => {
+      if (compositeRafId) return;
+      compositeRafId = requestAnimationFrame(() => {
+        compositeRafId = 0;
+        compositeMaskUnderLayers(clothingCtx, item, above);
+      });
+    };
+
     const onMove = (ev) => {
+      if (pointerId !== undefined && ev.pointerId !== pointerId) return;
       updateCursor(ev);
       const pt = getPct(ev);
       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
@@ -1984,31 +2134,47 @@
         stroke.pts.push(pt);
         if (maskKey === 'layer_mask') {
           stampMaskSegment(scratchCtx, last, pt, stroke.r, stroke.mirror, STAGE_W, STAGE_H);
-          compositeMaskUnderLayers(clothingCtx, item, above);
+          scheduleComposite();
         } else {
           stampMaskSegment(avatarCtx, last, pt, stroke.r, stroke.mirror, STAGE_W, STAGE_H);
         }
       }
     };
 
-    const cleanup = () => {
+    let cleaned = false;
+    const cleanup = (ev) => {
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (cleaned) return;
+      cleaned = true;
+      if (activeDragCleanup === cleanup) activeDragCleanup = null;
       isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (compositeRafId) {
+        cancelAnimationFrame(compositeRafId);
+        compositeRafId = 0;
+        compositeMaskUnderLayers(clothingCtx, item, above);
+      }
       markFitDirty(item.id, { delayMs: 300 });
     };
 
+    activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
     window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
   }
 
   function startBoxMove(e, target, onAfterUpdate, rebuildOverlayOnEnd) {
+    if (e.isPrimary === false) return;
+    if (activeDragCleanup) activeDragCleanup();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
     if (!rect || rect.width < 2 || rect.height < 2) return;
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = Number(target.offset_x);
@@ -2020,6 +2186,7 @@
     isInteractingWithFit = true;
 
     const onMove = (ev) => {
+      if (pointerId !== undefined && ev.pointerId !== pointerId) return;
       const nx = Number((origX + ((ev.clientX - startX) / rect.width) * 100).toFixed(2));
       const ny = Number((origY + ((ev.clientY - startY) / rect.height) * 100).toFixed(2));
       if (!Number.isFinite(nx) || !Number.isFinite(ny)) return;
@@ -2029,33 +2196,41 @@
       if (onAfterUpdate) onAfterUpdate();
       scheduleStageRender({ clothing: true });
     };
-    const cleanup = () => {
+    let cleaned = false;
+    const cleanup = (ev) => {
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (cleaned) return;
+      cleaned = true;
+      if (activeDragCleanup === cleanup) activeDragCleanup = null;
       isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
       if (rebuildOverlayOnEnd) scheduleStageRender({ overlay: true });
       if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
     };
+    activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
     window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
   }
 
   function startBoxResize(e, target, handle, onAfterUpdate) {
+    if (e.isPrimary === false) return;
+    if (activeDragCleanup) activeDragCleanup();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
     if (!rect || rect.width < 2 || rect.height < 2) return;
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const oX = Number(target.offset_x);
     const oY = Number(target.offset_y);
     const oW = Number(target.width);
-    const resolvedH = (target.height !== null && target.height !== undefined)
-      ? Number(target.height)
-      : getItemHeight(target, target.image_path ? getImage(target.image_path) : null);
-    const oH = Number(resolvedH);
+    const oH = resolveBoxHeight(target);
     if (!Number.isFinite(oX) || !Number.isFinite(oY) || !Number.isFinite(oW) || !Number.isFinite(oH) || oW <= 0 || oH <= 0) {
       return;
     }
@@ -2066,6 +2241,7 @@
     isInteractingWithFit = true;
 
     const onMove = (ev) => {
+      if (pointerId !== undefined && ev.pointerId !== pointerId) return;
       const dx = ((ev.clientX - startX) / rect.width) * 100;
       const dy = ((ev.clientY - startY) / rect.height) * 100;
 
@@ -2093,27 +2269,38 @@
       if (onAfterUpdate) onAfterUpdate();
       scheduleStageRender({ clothing: true });
     };
-    const cleanup = () => {
+    let cleaned = false;
+    const cleanup = (ev) => {
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (cleaned) return;
+      cleaned = true;
+      if (activeDragCleanup === cleanup) activeDragCleanup = null;
       isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
       if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
     };
+    activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
     window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
   }
 
   function startPinDrag(e, item, pinIdx) {
+    if (e.isPrimary === false) return;
+    if (activeDragCleanup) activeDragCleanup();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
     if (!rect || rect.width < 2 || rect.height < 2) return;
     const itemW = Number(item.width);
-    const itemH = Number(getItemHeight(item, getImage(item.image_path)));
+    const itemH = resolveBoxHeight(item);
     if (!Number.isFinite(itemW) || !Number.isFinite(itemH) || itemW <= 0 || itemH <= 0) return;
 
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const origPt = { ...item.warp_points[pinIdx] };
@@ -2130,6 +2317,7 @@
     isInteractingWithFit = true;
 
     const onMove = (ev) => {
+      if (pointerId !== undefined && ev.pointerId !== pointerId) return;
       const dxStage = ((ev.clientX - startX) / rect.width) * 100;
       const dyStage = ((ev.clientY - startY) / rect.height) * 100;
       const [dxUnrot, dyUnrot] = rotateStagePoint(dxStage, dyStage, 0, 0, -rot);
@@ -2154,19 +2342,27 @@
       updateWarpOverlayInPlace(item);
       scheduleStageRender({ clothing: true });
     };
-    const cleanup = () => {
+    let cleaned = false;
+    const cleanup = (ev) => {
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (cleaned) return;
+      cleaned = true;
+      if (activeDragCleanup === cleanup) activeDragCleanup = null;
       isDraggingWarp = false;
       isInteractingWithFit = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
       // Re-render once at full mesh resolution when drag completes
       scheduleStageRender({ clothing: true });
       if (moved) markFitDirty(item.id, { delayMs: 250 });
     };
+    activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', cleanup);
     window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
   }
 
   function renderFitPanel() {
@@ -2309,6 +2505,7 @@
   function renderOutfits() {
     renderOutfitTagFilterBar();
     const list = $('outfitsList');
+    const prevScrollTop = list.scrollTop;
 
     const filtered = activeOutfitTagFilter
       ? state.outfits.filter(o => (o.tags || []).some(t => t.toLowerCase() === activeOutfitTagFilter.toLowerCase()))
@@ -2380,6 +2577,7 @@
         viewPhotosBtn.onclick = () => openOutfitPhotosLightbox(outfit);
       }
       card.querySelector('.load-outfit-btn').onclick = () => {
+        if (dirtyFitItemIds.size) flushDirtyFitSaves();
         equipped = normalizeSlotsObject(outfit.slots, outfit.item_ids);
         renderStage();
         if (activeTab === 'style') renderSlotControls();
@@ -2400,6 +2598,7 @@
     });
 
     list.replaceChildren(frag);
+    list.scrollTop = prevScrollTop;
   }
 
   function renderOutfitModalTags() {
@@ -2665,9 +2864,20 @@
         if (!confirm(`Delete "${item.name}"?`)) return;
         try {
           await apiFetch(`/api/items/${item.id}`, { method: 'DELETE' });
+          const pendingTimer = fitSaveTimers.get(item.id);
+          if (pendingTimer) {
+            clearTimeout(pendingTimer);
+            fitSaveTimers.delete(item.id);
+          }
+          dirtyFitItemIds.delete(item.id);
           evictItemCaches(item);
           state.items = state.items.filter(i => i.id !== item.id);
           rebuildItemIndex();
+          state.outfits = state.outfits.map(o => {
+            const norm = normalizeSlotsObject(o.slots, o.item_ids);
+            const { slots, item_ids } = slotsToPayload(norm);
+            return { ...o, slots, item_ids, accessory_ids: slots.accessory_ids };
+          });
           removeItemFromEquipped(item.id);
           if (selectedFitItemId === item.id) setSelectedFitItem(null);
           renderAll();
@@ -2923,7 +3133,11 @@
         try {
           const oldUrl = state.avatars[variant];
           const data = await apiFetch(`/api/avatar/${encodeURIComponent(variant)}`, { method: 'POST', body: fd });
-          if (oldUrl && oldUrl !== data.url) imageCache.delete(oldUrl);
+          if (oldUrl && oldUrl !== data.url) {
+            imageCache.delete(oldUrl);
+            failedImageUrls.delete(oldUrl);
+          }
+          if (data.url) failedImageUrls.delete(data.url);
           state.avatars = normalizeAvatarsState(data);
           state.avatar = state.avatars.base;
           preloadAvatarImages();
@@ -2944,7 +3158,10 @@
         try {
           const oldUrl = state.avatars[variant];
           const data = await apiFetch(`/api/avatar/${encodeURIComponent(variant)}`, { method: 'DELETE' });
-          if (oldUrl) imageCache.delete(oldUrl);
+          if (oldUrl) {
+            imageCache.delete(oldUrl);
+            failedImageUrls.delete(oldUrl);
+          }
           state.avatars = normalizeAvatarsState(data);
           state.avatar = state.avatars.base;
           renderAvatarSettingsGrid();
@@ -2958,7 +3175,7 @@
     });
   }
 
-  function applyTheme(themeId, { persistLocal = true } = {}) {
+  function applyTheme(themeId, { persistLocal = true, renderPalette = true } = {}) {
     const valid = VALID_THEME_IDS.has(themeId) ? themeId : 'rosewater';
     currentTheme = valid;
     state.theme = valid;
@@ -2970,7 +3187,7 @@
         // Ignore storage errors (e.g. private mode)
       }
     }
-    renderThemePaletteGrid();
+    if (renderPalette) renderThemePaletteGrid();
   }
 
   async function selectTheme(themeId) {
@@ -3150,7 +3367,7 @@
   };
 
   ['filterSeason', 'filterWarmth'].forEach(id => {
-    $(id).addEventListener('input', renderSlotControls);
+    $(id).addEventListener('change', renderSlotControls);
   });
 
   $('clearFiltersBtn').onclick = () => {
@@ -3164,7 +3381,7 @@
     $(id).addEventListener('input', debouncedRenderClosetGrid);
   });
   ['closetFilterCategory', 'closetFilterSeason', 'closetFilterWarmth'].forEach(id => {
-    $(id).addEventListener('input', renderClosetGrid);
+    $(id).addEventListener('change', renderClosetGrid);
   });
 
   $('clearClosetFiltersBtn').onclick = () => {
@@ -3380,6 +3597,7 @@
         });
         state.items = state.items.map(i => i.id === updated.id ? updated : i);
         rebuildItemIndex();
+        reconcileEquippedCategory(updated);
       } else {
         const fd = new FormData();
         fd.append('image', $('itemImage').files[0]);
@@ -3461,6 +3679,7 @@
   let photoModalPreviewObjectUrl = null;
   let photoModalOnSaved = null;
   let itemPhotosCurrentItemId = null;
+  let itemPhotosLoadSeq = 0;
 
   let lightboxPhotos = [];
   let lightboxIndex = 0;
@@ -3604,6 +3823,17 @@
       return;
     }
 
+    const applyBtnStyle = (btn, checkEl, isSelected) => {
+      btn.className = `flex items-center gap-2 p-1.5 rounded-xl border text-left transition ${
+        isSelected
+          ? 'bg-berrySoft/70 border-berry text-espresso'
+          : 'bg-ivory border-sand hover:border-berryEdge text-espresso'
+      }`;
+      if (checkEl) {
+        checkEl.className = `photo-pick-check ui-icon text-xs font-semibold shrink-0 ${isSelected ? 'text-berry' : 'opacity-0'}`;
+      }
+    };
+
     const frag = document.createDocumentFragment();
     PHOTO_CATEGORY_ORDER.forEach(cat => {
       const catItems = matching.filter(i => i.category === cat.id);
@@ -3625,25 +3855,24 @@
         const thumbSrc = getThumbUrl(item);
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `flex items-center gap-2 p-1.5 rounded-xl border text-left transition ${
-          selected
-            ? 'bg-berrySoft/70 border-berry text-espresso'
-            : 'bg-ivory border-sand hover:border-berryEdge text-espresso'
-        }`;
         btn.innerHTML = `
           <div class="w-8 h-8 rounded-lg bg-avatarBg border border-sand/80 flex items-center justify-center shrink-0 overflow-hidden p-0.5">
             ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />` : ''}
           </div>
           <span class="text-xs font-medium truncate flex-1">${escapeHtml(item.name)}</span>
-          <span class="ui-icon text-xs font-semibold shrink-0 ${selected ? 'text-berry' : 'opacity-0'}" aria-hidden="true">\u2713</span>
+          <span class="photo-pick-check ui-icon text-xs font-semibold shrink-0" aria-hidden="true">\u2713</span>
         `;
+        const checkEl = btn.querySelector('.photo-pick-check');
+        applyBtnStyle(btn, checkEl, selected);
         btn.onclick = () => {
-          if (photoModalSelectedIds.has(item.id)) {
-            photoModalSelectedIds.delete(item.id);
-          } else {
+          const nextSelected = !photoModalSelectedIds.has(item.id);
+          if (nextSelected) {
             photoModalSelectedIds.add(item.id);
+          } else {
+            photoModalSelectedIds.delete(item.id);
           }
-          renderPhotoItemPickerList();
+          applyBtnStyle(btn, checkEl, nextSelected);
+          $('photoTaggedCount').textContent = `${photoModalSelectedIds.size} selected`;
         };
         grid.appendChild(btn);
       });
@@ -3681,6 +3910,10 @@
     $('photoFileRow').classList.toggle('hidden', isEdit);
     $('photoFileLabel').textContent = 'Choose Photo (Camera Roll / File)';
 
+    $('photoPreviewImg').src = '';
+    $('photoPreviewImg').classList.add('hidden');
+    $('photoPreviewPlaceholder').classList.remove('hidden');
+
     if (isEdit) {
       const safeUrl = safeUploadUrl(photo.url);
       if (safeUrl) {
@@ -3692,9 +3925,6 @@
       populatePhotoOutfitSelect(photo.outfit_id);
       $('photoNoteInput').value = photo.note || '';
     } else {
-      $('photoPreviewImg').src = '';
-      $('photoPreviewImg').classList.add('hidden');
-      $('photoPreviewPlaceholder').classList.remove('hidden');
       photoModalSelectedIds = new Set((precheckItemIds || []).filter(id => Boolean(getItemById(id))));
       populatePhotoOutfitSelect(outfitId);
       if (outfitId) {
@@ -3723,6 +3953,7 @@
   async function openItemPhotosGallery(itemId) {
     const item = getItemById(itemId);
     if (!item) return;
+    const seq = ++itemPhotosLoadSeq;
     itemPhotosCurrentItemId = item.id;
 
     const thumbSrc = getThumbUrl(item);
@@ -3737,6 +3968,7 @@
 
     try {
       const photos = await apiFetch(`/api/photos?item_id=${encodeURIComponent(item.id)}`);
+      if (seq !== itemPhotosLoadSeq || itemPhotosCurrentItemId !== item.id) return;
       $('itemPhotosSubtitle').textContent = `Worn in ${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}`;
 
       if (!photos.length) {
@@ -3764,6 +3996,7 @@
       });
       grid.replaceChildren(frag);
     } catch (err) {
+      if (seq !== itemPhotosLoadSeq || itemPhotosCurrentItemId !== item.id) return;
       grid.innerHTML = `<div class="col-span-full text-center py-8 text-xs text-berry">${escapeHtml(err.message)}</div>`;
     }
   }
@@ -3983,6 +4216,7 @@
   $('lightboxLoadAvatarBtn').onclick = () => {
     const photo = lightboxPhotos[lightboxIndex];
     if (!photo) return;
+    if (dirtyFitItemIds.size) flushDirtyFitSaves();
     const linkedOutfit = photo.outfit_id
       ? state.outfits.find(o => String(o.id) === String(photo.outfit_id))
       : null;
