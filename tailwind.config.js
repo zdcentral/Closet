@@ -4,16 +4,20 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        cream:     '#FAF6F1',
-        ivory:     '#FFFDF9',
-        linen:     '#F2EAE1',
-        sand:      '#E5DAD0',
-        espresso:  '#2F2325',
-        taupe:     '#7A6A6D',
-        berry:     '#8E2942',
-        berryDark: '#731E34',
-        berrySoft: '#F6E6EA',
-        berryEdge: '#D8AEB8'
+        cream:     'rgb(var(--rgb-bg-page) / <alpha-value>)',
+        ivory:     'rgb(var(--rgb-bg-card) / <alpha-value>)',
+        linen:     'rgb(var(--rgb-bg-pill) / <alpha-value>)',
+        sand:      'rgb(var(--rgb-border-subtle) / <alpha-value>)',
+        espresso:  'rgb(var(--rgb-text-primary) / <alpha-value>)',
+        taupe:     'rgb(var(--rgb-text-muted) / <alpha-value>)',
+        berry:     'rgb(var(--rgb-accent) / <alpha-value>)',
+        berryDark: 'rgb(var(--rgb-accent-hover) / <alpha-value>)',
+        berrySoft: 'rgb(var(--rgb-soft-accent-bg) / <alpha-value>)',
+        berryEdge: 'rgb(var(--rgb-soft-accent-border) / <alpha-value>)',
+        onAccent:  'rgb(var(--rgb-accent-text) / <alpha-value>)',
+        softText:  'rgb(var(--rgb-soft-accent-text) / <alpha-value>)',
+        avatarBg:  'rgb(var(--rgb-bg-avatar) / <alpha-value>)',
+        backdrop:  'rgb(var(--rgb-backdrop) / <alpha-value>)'
       },
       fontFamily: {
         serif: ['"Playfair Display"', 'Georgia', 'serif'],

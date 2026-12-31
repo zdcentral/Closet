@@ -182,12 +182,37 @@ const upload = multer({
   }
 });
 
-// Security headers (strict CSP without inline script execution; HTTP-friendly for local/LAN Docker)
+// Compute content hashes for frontend assets and any inline pre-paint script for strict CSP
+const PUBLIC_DIR = path.join(__dirname, 'public');
+function fileHash8(filePath) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').slice(0, 8);
+  } catch {
+    return Date.now().toString(36);
+  }
+}
+
+const STYLES_HASH = fileHash8(path.join(PUBLIC_DIR, 'styles.css'));
+const APP_JS_HASH = fileHash8(path.join(PUBLIC_DIR, 'app.js'));
+const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
+  .replace('/styles.css', `/styles.css?v=${STYLES_HASH}`)
+  .replace('/app.js', `/app.js?v=${APP_JS_HASH}`);
+
+const INLINE_SCRIPT_HASHES = [];
+for (const match of INDEX_HTML.matchAll(/<script(?![^>]*\bsrc\b)[^>]*>([\s\S]*?)<\/script>/gi)) {
+  const body = match[1];
+  if (body) {
+    const hash = crypto.createHash('sha256').update(body, 'utf8').digest('base64');
+    INLINE_SCRIPT_HASHES.push(`'sha256-${hash}'`);
+  }
+}
+
+// Security headers (strict CSP with SHA-256 hash only for pre-paint theme script; no unsafe-inline)
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
+      scriptSrc: ["'self'", ...INLINE_SCRIPT_HASHES],
       styleSrc: ["'self'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com'],
       imgSrc: ["'self'", 'data:', 'blob:'],
@@ -263,22 +288,6 @@ app.use(
     index: false
   })
 );
-
-// Compute content hashes for frontend assets so browsers immediately bust stale caches on rebuilds
-const PUBLIC_DIR = path.join(__dirname, 'public');
-function fileHash8(filePath) {
-  try {
-    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').slice(0, 8);
-  } catch {
-    return Date.now().toString(36);
-  }
-}
-
-const STYLES_HASH = fileHash8(path.join(PUBLIC_DIR, 'styles.css'));
-const APP_JS_HASH = fileHash8(path.join(PUBLIC_DIR, 'app.js'));
-const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
-  .replace('/styles.css', `/styles.css?v=${STYLES_HASH}`)
-  .replace('/app.js', `/app.js?v=${APP_JS_HASH}`);
 
 app.get(['/', '/index.html'], (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');
@@ -713,6 +722,16 @@ function getAvatarsState() {
   };
 }
 
+const ALLOWED_THEMES = new Set(['rosewater', 'matcha', 'chambray', 'espresso', 'starlight']);
+const DEFAULT_THEME = 'rosewater';
+const THEME_SETTING_KEY = 'ui_theme';
+
+function getSavedTheme() {
+  const row = stmts.getSetting.get(THEME_SETTING_KEY);
+  const val = row && typeof row.value === 'string' ? row.value.trim() : '';
+  return ALLOWED_THEMES.has(val) ? val : DEFAULT_THEME;
+}
+
 app.get('/api/state', (req, res) => {
   const avatars = getAvatarsState();
   const items = stmts.listItems.all().map(parseItem);
@@ -721,9 +740,19 @@ app.get('/api/state', (req, res) => {
   res.json({
     avatar: avatars.base,
     avatars,
+    theme: getSavedTheme(),
     items,
     outfits
   });
+});
+
+app.post('/api/settings/theme', (req, res) => {
+  const raw = typeof req.body?.theme === 'string' ? req.body.theme.trim() : '';
+  if (!ALLOWED_THEMES.has(raw)) {
+    return res.status(400).json({ error: 'Invalid theme' });
+  }
+  stmts.upsertSetting.run(THEME_SETTING_KEY, raw);
+  res.json({ theme: raw });
 });
 
 async function handleAvatarUpload(req, res, next) {

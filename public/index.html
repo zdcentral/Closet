@@ -7,6 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>(function(){try{var t=localStorage.getItem('closet_theme');if(t==='rosewater'||t==='matcha'||t==='chambray'||t==='espresso'||t==='starlight'){document.documentElement.dataset.theme=t;}}catch(e){}})();</script>
   <link rel="stylesheet" href="/styles.css" />
   <script src="/app.js" defer></script>
 </head>
@@ -93,10 +94,10 @@
         <div id="fitPanel" class="hidden bg-ivory border border-berryEdge rounded-2xl shadow-sm overflow-hidden">
           <button id="collapseFitHeaderBtn" type="button" class="w-full px-4 py-3 bg-berrySoft/60 border-b border-berryEdge/60 flex items-center justify-between text-left">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="font-serif text-base font-semibold text-berry">Adjust Fit</span>
+              <span class="font-serif text-base font-semibold text-softText">Adjust Fit</span>
               <span id="selectedFitName" class="text-xs bg-ivory text-espresso border border-berryEdge px-2.5 py-0.5 rounded-full truncate max-w-[180px]">Select an item</span>
             </div>
-            <span id="fitBodyChevron" class="text-xs text-berry font-semibold">▾</span>
+            <span id="fitBodyChevron" class="text-xs text-softText font-semibold">▾</span>
           </button>
 
           <div id="fitPanelBody" class="p-4 space-y-3.5">
@@ -198,7 +199,7 @@
                 </button>
               </div>
 
-              <button id="saveFitBtn" class="w-full bg-berry hover:bg-berryDark text-ivory text-sm font-medium py-2 rounded-xl shadow-sm transition">
+              <button id="saveFitBtn" class="w-full bg-berry hover:bg-berryDark text-onAccent text-sm font-medium py-2 rounded-xl shadow-sm transition">
                 <span class="ui-icon" aria-hidden="true">&#x2713;</span> Save Item Position
               </button>
             </div>
@@ -209,7 +210,7 @@
         <div id="tabPanelOutfits" class="bg-ivory border border-sand rounded-2xl p-5 shadow-sm space-y-4">
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-serif text-xl font-semibold text-espresso">Saved Outfits</h2>
-            <button id="inlineSaveOutfitBtn" class="text-xs font-medium bg-berrySoft hover:bg-berry hover:text-ivory text-berry border border-berryEdge px-3 py-1.5 rounded-full transition">
+            <button id="inlineSaveOutfitBtn" class="text-xs font-medium bg-berrySoft hover:bg-berry hover:text-onAccent text-softText border border-berryEdge px-3 py-1.5 rounded-full transition">
               + Save Look
             </button>
           </div>
@@ -257,7 +258,7 @@
           <div class="bg-ivory border border-sand rounded-2xl p-5 shadow-sm space-y-3.5">
             <div class="flex items-center justify-between">
               <h2 class="font-serif text-xl font-semibold text-espresso">Dress Avatar</h2>
-              <button id="cycleSaveOutfitBtn" class="text-xs font-medium bg-berrySoft hover:bg-berry hover:text-ivory text-berry border border-berryEdge px-3 py-1.5 rounded-full transition">
+              <button id="cycleSaveOutfitBtn" class="text-xs font-medium bg-berrySoft hover:bg-berry hover:text-onAccent text-softText border border-berryEdge px-3 py-1.5 rounded-full transition">
                 + Save Look
               </button>
             </div>
@@ -278,7 +279,7 @@
           </div>
           <div class="flex items-center gap-2">
             <button id="clearClosetFiltersBtn" class="text-xs font-medium text-berry hover:underline px-2">Reset Filters</button>
-            <button id="closetAddItemBtn" class="bg-berry hover:bg-berryDark text-ivory text-xs font-medium px-3.5 py-1.5 rounded-full shadow-sm transition">
+            <button id="closetAddItemBtn" class="bg-berry hover:bg-berryDark text-onAccent text-xs font-medium px-3.5 py-1.5 rounded-full shadow-sm transition">
               + Add Item
             </button>
           </div>
@@ -318,8 +319,8 @@
     </section>
   </main>
 
-  <!-- Settings Modal (Change Avatar + Weather) -->
-  <div id="settingsModal" class="hidden fixed inset-0 bg-espresso/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+  <!-- Settings Modal (Change Avatar + Weather + Color Palette) -->
+  <div id="settingsModal" class="hidden fixed inset-0 bg-backdrop/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
     <div class="bg-ivory border border-sand rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="font-serif text-xl font-semibold text-espresso">Settings</h3>
@@ -354,11 +355,20 @@
         </div>
         <div id="weatherSummaryText" class="text-[11px] text-taupe truncate">No location set</div>
       </div>
+
+      <!-- Color Palette -->
+      <div class="bg-cream border border-sand rounded-xl p-3.5 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-sm font-semibold text-espresso">Color Palette</div>
+          <span class="text-[11px] text-taupe">Applies immediately</span>
+        </div>
+        <div id="themePaletteGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Color Palette"></div>
+      </div>
     </div>
   </div>
 
   <!-- Update Weather Location Modal -->
-  <div id="weatherLocationModal" class="hidden fixed inset-0 bg-espresso/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+  <div id="weatherLocationModal" class="hidden fixed inset-0 bg-backdrop/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
     <form id="weatherForm" class="bg-ivory border border-sand rounded-2xl max-w-sm w-full p-6 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 class="font-serif text-xl font-semibold text-espresso">Weather Location</h3>
@@ -370,7 +380,7 @@
       </div>
       <div id="weatherStatus" class="hidden text-xs leading-snug"></div>
       <div class="flex items-center gap-2">
-        <button type="submit" id="saveWeatherBtn" class="flex-1 bg-berry hover:bg-berryDark text-ivory text-sm font-medium py-2 rounded-xl shadow-sm transition">
+        <button type="submit" id="saveWeatherBtn" class="flex-1 bg-berry hover:bg-berryDark text-onAccent text-sm font-medium py-2 rounded-xl shadow-sm transition">
           Save Location
         </button>
         <button type="button" id="cancelWeatherLocationBtn" class="bg-linen hover:bg-sand text-espresso text-sm font-medium px-4 py-2 rounded-xl transition">
@@ -381,7 +391,7 @@
   </div>
 
   <!-- Add / Edit Item Modal -->
-  <div id="itemModal" class="hidden fixed inset-0 bg-espresso/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+  <div id="itemModal" class="hidden fixed inset-0 bg-backdrop/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
     <form id="itemForm" class="bg-ivory border border-sand rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 id="itemModalTitle" class="font-serif text-xl font-semibold text-espresso">Add Clothing Item</h3>
@@ -432,12 +442,12 @@
           <label class="flex items-center gap-1.5 bg-cream border border-sand px-3 py-1.5 rounded-full cursor-pointer"><input type="checkbox" name="season" value="Winter" class="accent-berry" /> Winter</label>
         </div>
       </div>
-      <button type="submit" class="w-full bg-berry hover:bg-berryDark text-ivory font-medium py-2.5 rounded-xl shadow-sm transition">Save Item</button>
+      <button type="submit" class="w-full bg-berry hover:bg-berryDark text-onAccent font-medium py-2.5 rounded-xl shadow-sm transition">Save Item</button>
     </form>
   </div>
 
   <!-- Save / Edit Outfit Modal -->
-  <div id="outfitModal" class="hidden fixed inset-0 bg-espresso/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+  <div id="outfitModal" class="hidden fixed inset-0 bg-backdrop/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
     <form id="outfitForm" class="bg-ivory border border-sand rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl space-y-4">
       <div class="flex items-center justify-between">
         <h3 id="outfitModalTitle" class="font-serif text-xl font-semibold text-espresso">Save Outfit</h3>
@@ -478,7 +488,7 @@
         <input id="outfitNotes" type="text" maxlength="300" placeholder="Pair with gold hoops" class="w-full bg-cream border border-sand rounded-xl px-3 py-2 text-sm text-espresso focus:outline-none focus:border-berry" />
       </div>
 
-      <button type="submit" class="w-full bg-berry hover:bg-berryDark text-ivory font-medium py-2.5 rounded-xl shadow-sm transition">Save Outfit</button>
+      <button type="submit" class="w-full bg-berry hover:bg-berryDark text-onAccent font-medium py-2.5 rounded-xl shadow-sm transition">Save Outfit</button>
     </form>
   </div>
 </body>
