@@ -164,7 +164,20 @@
     return { base: null, top_mannequin: null, bottom_mannequin: null, full_mannequin: null };
   }
 
-  let state = { avatar: null, avatars: emptyAvatars(), items: [], outfits: [] };
+  const THEME_STORAGE_KEY = 'closet_theme';
+  const THEME_PALETTES = [
+    { id: 'rosewater', name: 'Rosewater',        mode: 'light', swatches: ['#FAF6F1', '#8E2942', '#F6E6EA'] },
+    { id: 'matcha',    name: 'Matcha & Oat',     mode: 'light', swatches: ['#F6F7F2', '#3F624C', '#E6EFE7'] },
+    { id: 'chambray',  name: 'Chambray & Linen', mode: 'light', swatches: ['#F5F7FB', '#3C5488', '#E8EEF9'] },
+    { id: 'espresso',  name: 'Espresso Velvet',  mode: 'dark',  swatches: ['#181415', '#B85A73', '#38242A'] },
+    { id: 'starlight', name: 'Starlight Slate',  mode: 'dark',  swatches: ['#131720', '#6E85C7', '#252E44'] }
+  ];
+  const VALID_THEME_IDS = new Set(THEME_PALETTES.map(p => p.id));
+  let currentTheme = VALID_THEME_IDS.has(document.documentElement.dataset.theme)
+    ? document.documentElement.dataset.theme
+    : 'rosewater';
+
+  let state = { avatar: null, avatars: emptyAvatars(), theme: currentTheme, items: [], outfits: [] };
   const itemsById = new Map();
   let equipped = emptyEquipped();
   let modalOutfitSlots = emptyEquipped();
@@ -449,7 +462,7 @@
     document.querySelectorAll('.tab-btn').forEach(btn => {
       const isCurrent = btn.dataset.tab === tab;
       btn.className = isCurrent
-        ? 'tab-btn px-4 py-1.5 rounded-full text-sm font-medium bg-berry text-ivory shadow-sm transition'
+        ? 'tab-btn px-4 py-1.5 rounded-full text-sm font-medium bg-berry text-onAccent shadow-sm transition'
         : 'tab-btn px-4 py-1.5 rounded-full text-sm font-medium text-taupe hover:text-espresso transition';
     });
 
@@ -790,6 +803,7 @@
       state = data;
       state.avatars = normalizeAvatarsState(data);
       state.avatar = state.avatars.base;
+      if (data.theme) applyTheme(data.theme);
       preloadAvatarImages();
       rebuildItemIndex();
       updateTabVisibility(activeTab);
@@ -930,7 +944,7 @@
       const thumbSrc = currentItem ? getThumbUrl(currentItem) : '';
       row.innerHTML = `
         <div class="flex items-center gap-3 min-w-0 flex-1">
-          <div class="w-10 h-10 rounded-lg bg-ivory border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
+          <div class="w-10 h-10 rounded-lg bg-avatarBg border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
             ${currentItem && thumbSrc
               ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
               : `<span class="ui-icon text-base text-taupe/70" aria-hidden="true">${slot.icon}</span>`}
@@ -941,8 +955,8 @@
           </div>
         </div>
         <div class="flex items-center gap-1.5">
-          <button data-slot="${escapeHtml(slot.id)}" data-dir="-1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
-          <button data-slot="${escapeHtml(slot.id)}" data-dir="1" class="cycle-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
+          <button data-slot="${escapeHtml(slot.id)}" data-dir="-1" class="cycle-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
+          <button data-slot="${escapeHtml(slot.id)}" data-dir="1" class="cycle-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
           <button data-slot="${escapeHtml(slot.id)}" class="clear-slot-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-sm flex items-center justify-center transition" title="Remove"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
@@ -970,7 +984,7 @@
       ` : '';
       row.innerHTML = `
         <div class="flex items-center gap-3 min-w-0 flex-1">
-          <div class="w-10 h-10 rounded-lg bg-ivory border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
+          <div class="w-10 h-10 rounded-lg bg-avatarBg border border-sand flex items-center justify-center shrink-0 overflow-hidden p-1">
             ${currentItem && thumbSrc
               ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />`
               : '<span class="ui-icon text-base text-taupe/70" aria-hidden="true">\u2726</span>'}
@@ -982,8 +996,8 @@
         </div>
         <div class="flex items-center gap-1">
           ${reorderBtns}
-          <button data-acc-idx="${idx}" data-dir="-1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
-          <button data-acc-idx="${idx}" data-dir="1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-ivory text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
+          <button data-acc-idx="${idx}" data-dir="-1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>‹</button>
+          <button data-acc-idx="${idx}" data-dir="1" class="cycle-acc-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full text-base flex items-center justify-center transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}>›</button>
           <button data-acc-idx="${idx}" class="remove-acc-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-7 h-7 rounded-full text-sm flex items-center justify-center transition" title="${accCount > 1 ? 'Remove slot' : 'Clear'}"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
@@ -1435,7 +1449,7 @@
         const axis = document.createElementNS(svgNS, 'line');
         axis.setAttribute('x1', 50); axis.setAttribute('y1', 0);
         axis.setAttribute('x2', 50); axis.setAttribute('y2', 100);
-        axis.setAttribute('stroke', 'rgba(142, 41, 66, 0.45)');
+        axis.setAttribute('stroke', 'rgb(var(--rgb-accent) / 0.45)');
         axis.setAttribute('stroke-width', '0.35');
         axis.setAttribute('stroke-dasharray', '1.2 1.2');
         svg.appendChild(axis);
@@ -1541,7 +1555,7 @@
           const axis = document.createElementNS(svgNS, 'line');
           axis.setAttribute('x1', 50); axis.setAttribute('y1', 0);
           axis.setAttribute('x2', 50); axis.setAttribute('y2', 100);
-          axis.setAttribute('stroke', 'rgba(142, 41, 66, 0.45)');
+          axis.setAttribute('stroke', 'rgb(var(--rgb-accent) / 0.45)');
           axis.setAttribute('stroke-width', '0.3');
           axis.setAttribute('stroke-dasharray', '1.2 1.2');
           svg.appendChild(axis);
@@ -1563,7 +1577,7 @@
 
           const badge = document.createElement('div');
           badge.className = `absolute -top-5 left-0 text-[10px] font-bold px-1.5 py-0.5 rounded pointer-events-none ${
-            isActive ? 'bg-berry text-ivory' : 'bg-ivory text-berry border border-berryEdge'
+            isActive ? 'bg-berry text-onAccent' : 'bg-ivory text-berry border border-berryEdge'
           }`;
           badge.textContent = side === 'left' ? 'L' : 'R';
           box.appendChild(badge);
@@ -1650,7 +1664,7 @@
         const axis = document.createElementNS(svgNS, 'line');
         axis.setAttribute('x1', ax1); axis.setAttribute('y1', ay1);
         axis.setAttribute('x2', ax2); axis.setAttribute('y2', ay2);
-        axis.setAttribute('stroke', 'rgba(142, 41, 66, 0.55)');
+        axis.setAttribute('stroke', 'rgb(var(--rgb-accent) / 0.55)');
         axis.setAttribute('stroke-width', '0.35');
         axis.setAttribute('stroke-dasharray', '1.2 1.2');
         svg.appendChild(axis);
@@ -1667,7 +1681,7 @@
             const line = document.createElementNS(svgNS, 'line');
             line.setAttribute('x1', x1); line.setAttribute('y1', y1);
             line.setAttribute('x2', x2); line.setAttribute('y2', y2);
-            line.setAttribute('stroke', 'rgba(142, 41, 66, 0.4)');
+            line.setAttribute('stroke', 'rgb(var(--rgb-accent) / 0.4)');
             line.setAttribute('stroke-width', '0.28');
             svg.appendChild(line);
             edges.push({ a: idxA, b: idxB, line });
@@ -1678,7 +1692,7 @@
             const line = document.createElementNS(svgNS, 'line');
             line.setAttribute('x1', x1); line.setAttribute('y1', y1);
             line.setAttribute('x2', x2); line.setAttribute('y2', y2);
-            line.setAttribute('stroke', 'rgba(142, 41, 66, 0.4)');
+            line.setAttribute('stroke', 'rgb(var(--rgb-accent) / 0.4)');
             line.setAttribute('stroke-width', '0.28');
             svg.appendChild(line);
             edges.push({ a: idxA, b: idxB, line });
@@ -1898,7 +1912,7 @@
       const btn = document.createElement('button');
       const active = item.id === selectedFitItemId;
       btn.className = `text-xs font-medium px-3 py-1 rounded-full border transition ${
-        active ? 'bg-berry border-berry text-ivory shadow-sm' : 'bg-cream border-sand text-espresso hover:border-berryEdge'
+        active ? 'bg-berry border-berry text-onAccent shadow-sm' : 'bg-cream border-sand text-espresso hover:border-berryEdge'
       }`;
       btn.textContent = item.name;
       btn.onclick = () => {
@@ -1941,13 +1955,13 @@
     $('modeMaskUnderBtn').classList.toggle('hidden', !canMaskUnder);
     $('modeMaskUnderBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u25EB</span> ${activeSlot === 'overshirt' ? 'Mask Top' : 'Mask Under'}`;
 
-    $('modeBoxBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isBox ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeBoxBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isBox ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
     $('modeWarpBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${
-      isSplit ? 'opacity-40 cursor-not-allowed text-taupe' : (isWarp ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso')
+      isSplit ? 'opacity-40 cursor-not-allowed text-taupe' : (isWarp ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso')
     }`;
     $('modeWarpBtn').disabled = isSplit;
-    $('modeEraseBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isErase ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
-    $('modeMaskUnderBtn').className = `${canMaskUnder ? '' : 'hidden '}text-xs font-medium py-1.5 rounded-lg transition ${isMaskUnder ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeEraseBtn').className = `text-xs font-medium py-1.5 rounded-lg transition ${isErase ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
+    $('modeMaskUnderBtn').className = `${canMaskUnder ? '' : 'hidden '}text-xs font-medium py-1.5 rounded-lg transition ${isMaskUnder ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'}`;
 
     $('itemRotationRow').classList.toggle('hidden', !(isBox && !isSplit));
     $('itemRotSlider').value = selected.rotation || 0;
@@ -1957,16 +1971,16 @@
     if (canPair) {
       $('pairModeTitle').innerHTML = `<span class="ui-icon" aria-hidden="true">\u29C9</span> ${isShoes ? 'Shoe Pair Mode' : 'Pair / Mirror Mode'}`;
       const pMode = selected.split_config ? selected.split_config.mode : 'single';
-      $('pairSingleBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'single' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
-      $('pairSplitBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'split' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
-      $('pairMirrorBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'mirror' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairSingleBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'single' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairSplitBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'split' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+      $('pairMirrorBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${pMode === 'mirror' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
 
       $('pairActiveControls').classList.toggle('hidden', !isSplit);
       if (isSplit) {
         $('selectLeftPieceBtn').textContent = isShoes ? 'Left Shoe' : 'Left';
         $('selectRightPieceBtn').textContent = isShoes ? 'Right Shoe' : 'Right';
-        $('selectLeftPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'left' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
-        $('selectRightPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'right' ? 'bg-berry text-ivory border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+        $('selectLeftPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'left' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
+        $('selectRightPieceBtn').className = `text-xs font-medium py-1.5 rounded-lg border transition ${activePairSide === 'right' ? 'bg-berry text-onAccent border-berry' : 'bg-ivory text-espresso border-sand hover:border-berryEdge'}`;
         $('splitLineRow').classList.toggle('hidden', pMode !== 'split');
         const spPct = Math.round((selected.split_config.splitX || 0.5) * 100);
         $('splitLineSlider').value = spPct;
@@ -1991,7 +2005,7 @@
 
     $('toggleMirrorBtn').textContent = mirrorMode ? 'ON' : 'OFF';
     $('toggleMirrorBtn').className = `text-xs font-semibold px-3 py-1 rounded-full transition ${
-      mirrorMode ? 'bg-berry text-ivory' : 'bg-linen text-taupe border border-sand'
+      mirrorMode ? 'bg-berry text-onAccent' : 'bg-linen text-taupe border border-sand'
     }`;
   }
 
@@ -2006,7 +2020,7 @@
       btn.type = 'button';
       btn.className = `text-xs font-medium px-3 py-1 rounded-full border transition ${
         active
-          ? 'bg-berry text-ivory border-berry shadow-sm'
+          ? 'bg-berry text-onAccent border-berry shadow-sm'
           : 'bg-cream text-taupe border-sand hover:border-berryEdge hover:text-espresso'
       }`;
       btn.textContent = label;
@@ -2047,13 +2061,13 @@
         .map(i => {
           const src = getThumbUrl(i);
           return src
-            ? `<img src="${src}" loading="lazy" decoding="async" alt="" title="${escapeHtml(i.name)}" class="w-11 h-11 object-contain bg-ivory rounded-lg border border-sand p-1" />`
+            ? `<img src="${src}" loading="lazy" decoding="async" alt="" title="${escapeHtml(i.name)}" class="w-11 h-11 object-contain bg-avatarBg rounded-lg border border-sand p-1" />`
             : '';
         })
         .join('');
 
       const tagPills = (outfit.tags || []).length
-        ? `<div class="flex flex-wrap gap-1">${outfit.tags.map(t => `<span class="text-[10px] font-medium bg-berrySoft text-berry px-2 py-0.5 rounded-full">${escapeHtml(t)}</span>`).join('')}</div>`
+        ? `<div class="flex flex-wrap gap-1">${outfit.tags.map(t => `<span class="text-[10px] font-medium bg-berrySoft text-softText px-2 py-0.5 rounded-full">${escapeHtml(t)}</span>`).join('')}</div>`
         : '';
 
       const card = document.createElement('div');
@@ -2071,7 +2085,7 @@
           <div class="flex flex-wrap gap-1.5">${thumbs}</div>
         </div>
         <div class="flex gap-1.5 pt-1">
-          <button class="load-outfit-btn flex-1 text-xs font-medium bg-ivory hover:bg-berry hover:text-ivory text-berry border border-berryEdge py-1.5 rounded-xl transition">
+          <button class="load-outfit-btn flex-1 text-xs font-medium bg-ivory hover:bg-berry hover:text-onAccent text-berry border border-berryEdge py-1.5 rounded-xl transition">
             Wear
           </button>
           <button class="edit-outfit-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-3 py-1.5 rounded-xl transition">
@@ -2113,7 +2127,7 @@
       btn.type = 'button';
       btn.className = `text-xs font-medium px-3 py-1 rounded-full border transition ${
         isSelected
-          ? 'bg-berry text-ivory border-berry shadow-sm'
+          ? 'bg-berry text-onAccent border-berry shadow-sm'
           : 'bg-cream text-espresso border-sand hover:border-berryEdge'
       }`;
       btn.textContent = tag;
@@ -2319,7 +2333,7 @@
       card.innerHTML = `
         <div class="h-36 stage-bg rounded-xl flex items-center justify-center p-2.5 border border-sand/60 relative">
           ${thumbSrc ? `<img src="${thumbSrc}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" />` : ''}
-          ${isEquipped ? '<span class="absolute top-2 right-2 text-[10px] font-semibold bg-berry text-ivory px-2 py-0.5 rounded-full">Wearing</span>' : ''}
+          ${isEquipped ? '<span class="absolute top-2 right-2 text-[10px] font-semibold bg-berry text-onAccent px-2 py-0.5 rounded-full">Wearing</span>' : ''}
         </div>
         <div class="min-w-0 space-y-1">
           <div class="font-semibold text-sm text-espresso truncate">${escapeHtml(item.name)}</div>
@@ -2328,7 +2342,7 @@
           ${seasonTags ? `<div class="flex flex-wrap gap-1 pt-0.5">${seasonTags}</div>` : ''}
         </div>
         <div class="flex gap-1.5 mt-auto pt-1">
-          <button class="try-item-btn flex-1 text-xs font-medium bg-berrySoft hover:bg-berry text-berry hover:text-ivory py-1.5 rounded-lg transition">Try On</button>
+          <button class="try-item-btn flex-1 text-xs font-medium bg-berrySoft hover:bg-berry text-softText hover:text-onAccent py-1.5 rounded-lg transition">Try On</button>
           <button class="edit-item-btn text-xs font-medium bg-linen hover:bg-sand text-espresso px-2.5 py-1.5 rounded-lg transition"><span class="ui-icon" aria-hidden="true">\u270E</span> Edit</button>
           <button class="del-item-btn text-sm font-medium bg-cream hover:bg-berrySoft text-taupe hover:text-berry px-2 py-1.5 rounded-lg border border-sand transition" title="Delete"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
@@ -2381,7 +2395,7 @@
     }
     $('quickToggleFitBtn').textContent = `Adjust Fit: ${fitMode ? 'ON' : 'OFF'}`;
     $('quickToggleFitBtn').className = fitMode
-      ? 'px-3 py-1 rounded-full bg-berry text-ivory border border-berry shadow-sm transition font-medium'
+      ? 'px-3 py-1 rounded-full bg-berry text-onAccent border border-berry shadow-sm transition font-medium'
       : 'px-3 py-1 rounded-full border border-transparent hover:text-berry hover:bg-berrySoft/50 transition font-medium';
     $('fitPanel').classList.toggle('hidden', !fitMode);
     if (fitMode) renderFitPanel();
@@ -2443,10 +2457,10 @@
   function renderWeatherUnitButtons() {
     const isF = selectedWeatherUnit !== 'celsius';
     $('weatherUnitFBtn').className = `px-2 py-0.5 rounded-md transition ${
-      isF ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'
+      isF ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'
     }`;
     $('weatherUnitCBtn').className = `px-2 py-0.5 rounded-md transition ${
-      !isF ? 'bg-berry text-ivory shadow-sm' : 'text-taupe hover:text-espresso'
+      !isF ? 'bg-berry text-onAccent shadow-sm' : 'text-taupe hover:text-espresso'
     }`;
   }
 
@@ -2618,9 +2632,97 @@
     });
   }
 
+  function applyTheme(themeId, { persistLocal = true } = {}) {
+    const valid = VALID_THEME_IDS.has(themeId) ? themeId : 'rosewater';
+    currentTheme = valid;
+    state.theme = valid;
+    document.documentElement.dataset.theme = valid;
+    if (persistLocal) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, valid);
+      } catch {
+        // Ignore storage errors (e.g. private mode)
+      }
+    }
+    renderThemePaletteGrid();
+  }
+
+  async function selectTheme(themeId) {
+    if (!VALID_THEME_IDS.has(themeId)) return;
+    applyTheme(themeId);
+    try {
+      await apiFetch('/api/settings/theme', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme: themeId })
+      });
+    } catch (err) {
+      console.error('Failed to persist theme:', err);
+    }
+  }
+
+  function renderThemePaletteGrid() {
+    const grid = $('themePaletteGrid');
+    if (!grid) return;
+    const frag = document.createDocumentFragment();
+
+    THEME_PALETTES.forEach(palette => {
+      const isActive = currentTheme === palette.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(isActive));
+      btn.dataset.themeId = palette.id;
+      btn.className = `flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left transition ${
+        isActive
+          ? 'bg-berrySoft/70 border-berry ring-1 ring-berry/25 text-espresso'
+          : 'bg-ivory border-sand hover:border-berryEdge text-espresso'
+      }`;
+
+      const left = document.createElement('div');
+      left.className = 'flex items-center gap-2 min-w-0';
+
+      const swatchGroup = document.createElement('span');
+      swatchGroup.className = 'inline-flex items-center -space-x-1 shrink-0';
+      swatchGroup.setAttribute('aria-hidden', 'true');
+      palette.swatches.forEach(hex => {
+        const dot = document.createElement('span');
+        dot.className = 'w-3.5 h-3.5 rounded-full border border-sand shrink-0';
+        dot.style.backgroundColor = hex;
+        swatchGroup.appendChild(dot);
+      });
+
+      const nameWrap = document.createElement('span');
+      nameWrap.className = 'text-xs font-medium truncate';
+      nameWrap.textContent = palette.name;
+
+      const modeIcon = document.createElement('span');
+      modeIcon.className = 'ui-icon text-[11px] text-taupe shrink-0';
+      modeIcon.setAttribute('aria-hidden', 'true');
+      modeIcon.textContent = palette.mode === 'dark' ? '\u263E' : '\u2600\uFE0E';
+
+      left.appendChild(swatchGroup);
+      left.appendChild(nameWrap);
+      left.appendChild(modeIcon);
+
+      const check = document.createElement('span');
+      check.className = `ui-icon text-xs font-semibold shrink-0 ${isActive ? 'text-berry' : 'opacity-0'}`;
+      check.setAttribute('aria-hidden', 'true');
+      check.textContent = '\u2713';
+
+      btn.appendChild(left);
+      btn.appendChild(check);
+      btn.onclick = () => selectTheme(palette.id);
+      frag.appendChild(btn);
+    });
+
+    grid.replaceChildren(frag);
+  }
+
   function openSettingsModal() {
     renderAvatarSettingsGrid();
     syncWeatherSettingsForm();
+    renderThemePaletteGrid();
     $('settingsModal').classList.remove('hidden');
   }
 
