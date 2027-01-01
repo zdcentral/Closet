@@ -169,18 +169,25 @@
     ? document.documentElement.dataset.theme
     : 'rosewater';
 
+  const MOBILE_MQ = window.matchMedia('(max-width: 768px)');
+  const isMobileViewport = () => MOBILE_MQ.matches;
+
   let state = { avatar: null, avatars: emptyAvatars(), theme: currentTheme, hidden_outfit_tags: [], items: [], outfits: [] };
   const itemsById = new Map();
   let equipped = emptyEquipped();
   let modalOutfitSlots = emptyEquipped();
   let activeTab = 'outfits';     // 'outfits' | 'style' | 'closet'
   let activeOutfitTagFilter = '';
+  let activeEquippedOutfitId = null;
+  let openActionMenuOutfit = null;
+  let sheetDetent = 'split';     // 'compact' | 'split' | 'expanded'
+  let sheetSnapTimer = 0;
   let modalSelectedTags = new Set();
   let sessionCustomTags = [];
   let isEditingOutfitTags = false;
   let stagedOutfitPhotoFile = null;
   let stagedOutfitPhotoUrl = null;
-  let styleFiltersOpen = true;
+  let styleFiltersOpen = !isMobileViewport();
   let fitBodyOpen = true;
   let fitMode = false;
   let fitSubMode = 'box';        // 'box' | 'warp' | 'erase' | 'mask_under'
@@ -294,6 +301,19 @@
     if (doOverlay) renderFitOverlay(activeItems);
   }
 
+  function syncMobileStagePills(activeItems) {
+    const fitBtn = $('mobileFitToggleBtn');
+    const clearBtn = $('mobileClearStageBtn');
+    const items = activeItems || getEquippedItemsSorted();
+    if (fitBtn) {
+      fitBtn.classList.toggle('is-active', fitMode);
+      fitBtn.setAttribute('aria-pressed', String(fitMode));
+    }
+    if (clearBtn) {
+      clearBtn.classList.toggle('is-empty', items.length === 0);
+    }
+  }
+
   function renderStage() {
     if (rafId) {
       cancelAnimationFrame(rafId);
@@ -307,6 +327,7 @@
     renderAvatarCanvas(activeItems);
     renderClothingCanvas(activeItems);
     renderFitOverlay(activeItems);
+    syncMobileStagePills(activeItems);
   }
 
   function getAllOutfitTags() {
@@ -731,6 +752,197 @@
     if (fitSubMode === 'warp' && item.split_config) fitSubMode = 'box';
   }
 
+  function closeWeatherPopover() {
+    const pop = $('weatherPopover');
+    if (pop) pop.classList.add('hidden');
+  }
+
+  function closeOutfitActionMenu() {
+    const menu = $('outfitActionMenu');
+    if (menu) menu.classList.add('hidden');
+    openActionMenuOutfit = null;
+  }
+
+  function clearMobileSheetInlineStyles() {
+    const root = document.documentElement;
+    root.style.removeProperty('--sheet-y');
+    root.style.removeProperty('--sheet-offset');
+    root.style.removeProperty('--sheet-stage-reserve');
+    const sheet = $('sheetContainer');
+    if (sheet) {
+      sheet.classList.remove('is-dragging');
+      sheet.style.removeProperty('--sheet-y');
+    }
+    document.body.classList.remove('sheet-dragging');
+  }
+
+  function setSheetDetent(detent) {
+    const valid = (detent === 'compact' || detent === 'split' || detent === 'expanded') ? detent : 'split';
+    sheetDetent = valid;
+    closeOutfitActionMenu();
+    closeWeatherPopover();
+
+    if (!isMobileViewport()) {
+      clearMobileSheetInlineStyles();
+      return;
+    }
+
+    const yMap = { expanded: '0dvh', split: '40dvh', compact: '56dvh' };
+    const reserveMap = { expanded: '48dvh', split: '48dvh', compact: '32dvh' };
+    const root = document.documentElement;
+    const sheet = $('sheetContainer');
+    if (sheet) sheet.style.removeProperty('--sheet-y');
+    root.style.setProperty('--sheet-y', yMap[valid]);
+    root.style.setProperty('--sheet-offset', yMap[valid]);
+    root.style.setProperty('--sheet-stage-reserve', reserveMap[valid]);
+
+    cachedOverlayRect = null;
+    clearTimeout(sheetSnapTimer);
+    sheetSnapTimer = setTimeout(() => {
+      cachedOverlayRect = null;
+      if (fitMode) renderStage();
+    }, 300);
+  }
+
+  function initMobileSheet() {
+    const sheet = $('sheetContainer');
+    const header = $('sheetHeader');
+    const handleBtn = $('sheetHandleBtn');
+    const scrollBody = $('sheetScrollBody');
+    if (!sheet || !header) return;
+
+    let suppressNextClick = false;
+    header.addEventListener('click', (e) => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    if (handleBtn) {
+      handleBtn.addEventListener('click', () => {
+        if (!isMobileViewport()) return;
+        if (sheetDetent === 'expanded') {
+          setSheetDetent('split');
+        } else if (sheetDetent === 'compact') {
+          setSheetDetent('split');
+        } else {
+          setSheetDetent('expanded');
+        }
+      });
+    }
+
+    if (scrollBody) {
+      scrollBody.addEventListener('scroll', () => {
+        if (openActionMenuOutfit) closeOutfitActionMenu();
+      }, { passive: true });
+    }
+
+    header.addEventListener('pointerdown', (e) => {
+      if (!isMobileViewport()) return;
+      if (e.isPrimary === false || (e.pointerType === 'mouse' && e.button !== 0)) return;
+
+      const pointerId = e.pointerId;
+      const startY = e.clientY;
+      const sheetH = sheet.getBoundingClientRect().height || (window.innerHeight * 0.88);
+      const splitY = sheetH * (40 / 88);
+      const compactY = sheetH * (56 / 88);
+      const detentYMap = { expanded: 0, split: splitY, compact: compactY };
+      const startDetent = sheetDetent;
+      const startOffset = detentYMap[startDetent] ?? splitY;
+
+      let dragging = false;
+      let currentY = startOffset;
+      let prevY = startY;
+      let prevT = performance.now();
+      let velocity = 0;
+
+      const onMove = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        const dy = ev.clientY - startY;
+        if (!dragging) {
+          if (Math.abs(dy) < 7) return;
+          dragging = true;
+          closeOutfitActionMenu();
+          closeWeatherPopover();
+          sheet.classList.add('is-dragging');
+          document.body.classList.add('sheet-dragging');
+        }
+
+        const now = performance.now();
+        const dt = Math.max(now - prevT, 1);
+        velocity = (ev.clientY - prevY) / dt;
+        prevY = ev.clientY;
+        prevT = now;
+
+        currentY = Math.max(0, Math.min(compactY, startOffset + dy));
+        sheet.style.setProperty('--sheet-y', `${currentY.toFixed(1)}px`);
+      };
+
+      const finish = (ev) => {
+        if (ev && ev.type !== 'blur' && ev.pointerId !== pointerId) return;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finish);
+        window.removeEventListener('pointercancel', finish);
+        window.removeEventListener('blur', finish);
+
+        if (!dragging) return;
+
+        suppressNextClick = true;
+        setTimeout(() => { suppressNextClick = false; }, 120);
+
+        sheet.classList.remove('is-dragging');
+        document.body.classList.remove('sheet-dragging');
+        sheet.style.removeProperty('--sheet-y');
+
+        const order = ['expanded', 'split', 'compact'];
+        const startIdx = Math.max(0, order.indexOf(startDetent));
+        let target;
+
+        if (velocity < -0.45) {
+          target = order[Math.max(0, startIdx - 1)];
+        } else if (velocity > 0.45) {
+          target = order[Math.min(order.length - 1, startIdx + 1)];
+        } else {
+          const candidates = [
+            { name: 'expanded', y: 0 },
+            { name: 'split', y: splitY },
+            { name: 'compact', y: compactY }
+          ];
+          candidates.sort((a, b) => Math.abs(a.y - currentY) - Math.abs(b.y - currentY));
+          target = candidates[0].name;
+        }
+
+        setSheetDetent(target);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', finish);
+      window.addEventListener('pointercancel', finish);
+      window.addEventListener('blur', finish);
+    });
+
+    const syncViewportMode = () => {
+      cachedOverlayRect = null;
+      if (isMobileViewport()) {
+        setSheetDetent(fitMode ? 'compact' : (activeTab === 'closet' ? 'expanded' : sheetDetent));
+      } else {
+        clearMobileSheetInlineStyles();
+        closeWeatherPopover();
+        closeOutfitActionMenu();
+      }
+    };
+
+    if (typeof MOBILE_MQ.addEventListener === 'function') {
+      MOBILE_MQ.addEventListener('change', syncViewportMode);
+    } else if (typeof MOBILE_MQ.addListener === 'function') {
+      MOBILE_MQ.addListener(syncViewportMode);
+    }
+
+    syncViewportMode();
+  }
+
   function updateTabVisibility(tab) {
     activeTab = tab;
     document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -741,7 +953,14 @@
     });
 
     const isCloset = tab === 'closet';
-    $('stageWorkspace').classList.toggle('hidden', isCloset);
+    const stageCol = $('stageColumn');
+    const sheetCont = $('sheetContainer');
+    if (stageCol) stageCol.classList.toggle('hidden', isCloset);
+    if (sheetCont) {
+      sheetCont.classList.toggle('lg:col-span-7', !isCloset);
+      sheetCont.classList.toggle('lg:col-span-12', isCloset);
+    }
+    $('fitPanel').classList.toggle('hidden', !fitMode || isCloset);
     $('tabPanelCloset').classList.toggle('hidden', !isCloset);
     $('tabPanelOutfits').classList.toggle('hidden', tab !== 'outfits');
     $('tabPanelStyle').classList.toggle('hidden', tab !== 'style');
@@ -749,9 +968,27 @@
 
   function setActiveTab(tab) {
     if (dirtyFitItemIds.size) flushDirtyFitSaves();
+    closeWeatherPopover();
+    closeOutfitActionMenu();
+
+    if (isMobileViewport() && fitMode) {
+      fitMode = false;
+      document.body.classList.remove('mobile-fit-active');
+      $('quickToggleFitBtn').textContent = 'Adjust Fit: OFF';
+      $('quickToggleFitBtn').className = 'px-3 py-1 rounded-full border border-transparent hover:text-berry hover:bg-berrySoft/50 transition font-medium';
+    }
+
     updateTabVisibility(tab);
+
+    if (isMobileViewport()) {
+      const scrollBody = $('sheetScrollBody');
+      if (scrollBody) scrollBody.scrollTop = 0;
+      setSheetDetent(tab === 'closet' ? 'expanded' : 'split');
+    }
+
     if (tab === 'closet') {
       renderClosetGrid();
+      if (isMobileViewport()) renderStage();
     } else {
       renderStage();
       if (tab === 'outfits') renderOutfits();
@@ -1203,6 +1440,8 @@
       const nextIdx = (idx + dir + pool.length) % pool.length;
       equipped[slotId] = pool[nextIdx].id;
     }
+    activeEquippedOutfitId = null;
+    syncActiveOutfitHighlight();
     if (fitMode) setSelectedFitItem(equipped[slotId]);
     renderStage();
     renderSlotControls();
@@ -1221,6 +1460,8 @@
       const nextIdx = (idx + dir + pool.length) % pool.length;
       equipped.accessories[slotIdx] = pool[nextIdx].id;
     }
+    activeEquippedOutfitId = null;
+    syncActiveOutfitHighlight();
     if (fitMode) setSelectedFitItem(equipped.accessories[slotIdx]);
     renderStage();
     renderSlotControls();
@@ -1375,6 +1616,8 @@
         const slotId = btn.dataset.slot;
         if (selectedFitItemId === equipped[slotId]) setSelectedFitItem(null);
         equipped[slotId] = null;
+        activeEquippedOutfitId = null;
+        syncActiveOutfitHighlight();
         renderStage();
         renderSlotControls();
         if (fitMode) renderFitPanel();
@@ -1406,6 +1649,8 @@
         } else {
           equipped.accessories[0] = null;
         }
+        activeEquippedOutfitId = null;
+        syncActiveOutfitHighlight();
         renderStage();
         renderSlotControls();
         if (fitMode) renderFitPanel();
@@ -2515,8 +2760,81 @@
     bar.replaceChildren(frag);
   }
 
+  function syncActiveOutfitHighlight() {
+    const list = $('outfitsList');
+    if (!list) return;
+    list.querySelectorAll('.outfit-card').forEach(card => {
+      const isMatch = activeEquippedOutfitId !== null && card.dataset.outfitId === String(activeEquippedOutfitId);
+      card.classList.toggle('is-active-look', isMatch);
+    });
+  }
+
+  function wearOutfit(outfit) {
+    if (!outfit) return;
+    if (dirtyFitItemIds.size) flushDirtyFitSaves();
+    equipped = normalizeSlotsObject(outfit.slots, outfit.item_ids);
+    activeEquippedOutfitId = outfit.id;
+    syncActiveOutfitHighlight();
+    renderStage();
+    if (activeTab === 'style') renderSlotControls();
+    if (fitMode) renderFitPanel();
+  }
+
+  async function deleteOutfit(outfit) {
+    if (!outfit) return;
+    if (!confirm(`Delete outfit "${outfit.name}"?`)) return;
+    try {
+      await apiFetch(`/api/outfits/${outfit.id}`, { method: 'DELETE' });
+      state.outfits = state.outfits.filter(o => o.id !== outfit.id);
+      if (activeEquippedOutfitId === outfit.id) activeEquippedOutfitId = null;
+      renderOutfits();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  function openOutfitActionMenu(outfit, anchorBtn) {
+    const menu = $('outfitActionMenu');
+    if (!menu || !anchorBtn) return;
+
+    if (openActionMenuOutfit && openActionMenuOutfit.id === outfit.id && !menu.classList.contains('hidden')) {
+      closeOutfitActionMenu();
+      return;
+    }
+
+    closeWeatherPopover();
+    openActionMenuOutfit = outfit;
+
+    const photoCount = Number(outfit.photo_count || 0);
+    const photosBtn = $('outfitActionPhotosBtn');
+    const photosLabel = $('outfitActionPhotosLabel');
+    if (photosBtn) {
+      photosBtn.classList.toggle('hidden', photoCount === 0);
+      if (photosLabel) {
+        photosLabel.textContent = photoCount === 1 ? 'View Photo' : `View Photos (${photoCount})`;
+      }
+    }
+
+    menu.classList.remove('hidden');
+    const btnRect = anchorBtn.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const pad = 8;
+    let left = btnRect.right - menuRect.width;
+    let top = btnRect.bottom + 6;
+    if (left < pad) left = pad;
+    if (left + menuRect.width > window.innerWidth - pad) {
+      left = Math.max(pad, window.innerWidth - menuRect.width - pad);
+    }
+    if (top + menuRect.height > window.innerHeight - pad) {
+      top = Math.max(pad, btnRect.top - menuRect.height - 6);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+  }
+
   function renderOutfits() {
     renderOutfitTagFilterBar();
+    closeOutfitActionMenu();
     const list = $('outfitsList');
     const prevScrollTop = list.scrollTop;
 
@@ -2525,7 +2843,7 @@
       : state.outfits;
 
     if (!filtered.length) {
-      list.innerHTML = `<div class="sm:col-span-2 text-center py-10 px-4 bg-cream border border-dashed border-sand rounded-2xl text-sm text-taupe">${
+      list.innerHTML = `<div class="col-span-full text-center py-10 px-4 bg-cream border border-dashed border-sand rounded-2xl text-sm text-taupe">${
         activeOutfitTagFilter ? `No outfits in "${escapeHtml(activeOutfitTagFilter)}".` : 'No saved outfits yet.'
       }</div>`;
       return;
@@ -2547,36 +2865,39 @@
         .join('');
 
       const tagPills = (outfit.tags || []).length
-        ? `<div class="flex flex-wrap gap-1">${outfit.tags.map(t => `<span class="text-[10px] font-medium bg-berrySoft text-softText px-2 py-0.5 rounded-full">${escapeHtml(t)}</span>`).join('')}</div>`
+        ? `<div class="outfit-card-desktop-only flex flex-wrap gap-1">${outfit.tags.map(t => `<span class="text-[10px] font-medium bg-berrySoft text-softText px-2 py-0.5 rounded-full">${escapeHtml(t)}</span>`).join('')}</div>`
         : '';
 
       const photoCount = Number(outfit.photo_count || 0);
       const photoThumbSrc = outfit.photo_thumb ? safeUploadUrl(outfit.photo_thumb) : '';
       const photoBadgeHtml = photoCount > 0
         ? `<button type="button" class="view-outfit-photos-btn icon-pill bg-ivory hover:bg-berrySoft text-espresso hover:text-softText border border-sand hover:border-berryEdge pl-1 pr-2 py-0.5 rounded-full text-[11px] font-medium transition shrink-0" title="View ${photoCount} real-life ${photoCount === 1 ? 'photo' : 'photos'}">
-            ${photoThumbSrc ? `<img src="${photoThumbSrc}" loading="lazy" decoding="async" alt="" class="w-5 h-5 rounded-full object-cover border border-sand/80" />` : '<span class="ui-icon" aria-hidden="true">\u25EB</span>'}
+            ${photoThumbSrc ? `<img src="${photoThumbSrc}" loading="lazy" decoding="async" alt="" class="outfit-card-desktop-only w-5 h-5 rounded-full object-cover border border-sand/80" />` : '<span class="ui-icon outfit-card-desktop-only" aria-hidden="true">\u25EB</span>'}
             <span class="ui-icon text-[10px] opacity-75" aria-hidden="true">\u25EB</span><span>${photoCount}</span>
           </button>`
         : '';
 
+      const isActiveLook = activeEquippedOutfitId !== null && String(activeEquippedOutfitId) === String(outfit.id);
       const card = document.createElement('div');
-      card.className = 'bg-cream hover:border-berryEdge border border-sand rounded-2xl p-3.5 space-y-2.5 transition flex flex-col justify-between';
+      card.dataset.outfitId = String(outfit.id);
+      card.className = `outfit-card bg-cream hover:border-berryEdge border border-sand rounded-2xl p-3.5 space-y-2.5 transition flex flex-col justify-between${isActiveLook ? ' is-active-look' : ''}`;
       card.innerHTML = `
         <div class="space-y-2">
-          <div class="flex items-start justify-between gap-2">
-            <div class="min-w-0">
-              <div class="font-serif font-semibold text-base text-espresso truncate">${escapeHtml(outfit.name)}</div>
-              ${outfit.notes ? `<div class="text-xs text-taupe line-clamp-2 mt-0.5">${escapeHtml(outfit.notes)}</div>` : ''}
+          <div class="flex items-start justify-between gap-1.5">
+            <div class="min-w-0 flex-1">
+              <div class="outfit-card-title font-serif font-semibold text-base text-espresso truncate">${escapeHtml(outfit.name)}</div>
+              ${outfit.notes ? `<div class="outfit-card-desktop-only text-xs text-taupe line-clamp-2 mt-0.5">${escapeHtml(outfit.notes)}</div>` : ''}
             </div>
             <div class="flex items-center gap-1 shrink-0">
               ${photoBadgeHtml}
-              <button class="del-outfit-btn text-sm text-taupe hover:text-berry px-1.5 py-0.5 rounded-full hover:bg-berrySoft transition" title="Delete Outfit"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
+              <button type="button" class="outfit-card-more-btn" aria-label="More options for ${escapeHtml(outfit.name)}" title="More options"><span class="ui-icon" aria-hidden="true">\u22EF</span></button>
+              <button class="del-outfit-btn outfit-card-desktop-only text-sm text-taupe hover:text-berry px-1.5 py-0.5 rounded-full hover:bg-berrySoft transition" title="Delete Outfit"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
             </div>
           </div>
           ${tagPills}
-          <div class="flex flex-wrap gap-1.5">${thumbs}</div>
+          <div class="outfit-card-thumbs flex flex-wrap gap-1.5">${thumbs}</div>
         </div>
-        <div class="flex gap-1.5 pt-1">
+        <div class="outfit-card-desktop-only flex gap-1.5 pt-1">
           <button class="load-outfit-btn flex-1 text-xs font-medium bg-ivory hover:bg-berry hover:text-onAccent text-berry border border-berryEdge py-1.5 rounded-xl transition">
             Wear
           </button>
@@ -2587,26 +2908,26 @@
       `;
       const viewPhotosBtn = card.querySelector('.view-outfit-photos-btn');
       if (viewPhotosBtn) {
-        viewPhotosBtn.onclick = () => openOutfitPhotosLightbox(outfit);
+        viewPhotosBtn.onclick = (e) => {
+          e.stopPropagation();
+          openOutfitPhotosLightbox(outfit);
+        };
       }
-      card.querySelector('.load-outfit-btn').onclick = () => {
-        if (dirtyFitItemIds.size) flushDirtyFitSaves();
-        equipped = normalizeSlotsObject(outfit.slots, outfit.item_ids);
-        renderStage();
-        if (activeTab === 'style') renderSlotControls();
-        if (fitMode) renderFitPanel();
+      const moreBtn = card.querySelector('.outfit-card-more-btn');
+      if (moreBtn) {
+        moreBtn.onclick = (e) => {
+          e.stopPropagation();
+          openOutfitActionMenu(outfit, moreBtn);
+        };
+      }
+      card.onclick = (e) => {
+        if (!isMobileViewport()) return;
+        if (e.target.closest('button')) return;
+        wearOutfit(outfit);
       };
+      card.querySelector('.load-outfit-btn').onclick = () => wearOutfit(outfit);
       card.querySelector('.edit-outfit-btn').onclick = () => openEditOutfitModal(outfit);
-      card.querySelector('.del-outfit-btn').onclick = async () => {
-        if (!confirm(`Delete outfit "${outfit.name}"?`)) return;
-        try {
-          await apiFetch(`/api/outfits/${outfit.id}`, { method: 'DELETE' });
-          state.outfits = state.outfits.filter(o => o.id !== outfit.id);
-          renderOutfits();
-        } catch (err) {
-          alert(err.message);
-        }
-      };
+      card.querySelector('.del-outfit-btn').onclick = () => deleteOutfit(outfit);
       frag.appendChild(card);
     });
 
@@ -3073,9 +3394,17 @@
   }
 
   function renderAll() {
-    $('itemCountBadge').textContent = `${state.items.length} ${state.items.length === 1 ? 'item' : 'items'}`;
+    const countNum = $('itemCountNum');
+    const countWord = document.querySelector('#itemCountBadge .item-count-word');
+    if (countNum) {
+      countNum.textContent = String(state.items.length);
+      if (countWord) countWord.textContent = state.items.length === 1 ? ' item' : ' items';
+    } else {
+      $('itemCountBadge').textContent = `${state.items.length} ${state.items.length === 1 ? 'item' : 'items'}`;
+    }
     if (activeTab === 'closet') {
       renderClosetGrid();
+      if (isMobileViewport()) renderStage();
     } else {
       if (fitMode) renderFitPanel();
       renderStage();
@@ -3096,11 +3425,17 @@
       $('fitBodyChevron').textContent = '▾';
       if (activeTab === 'closet') updateTabVisibility('style');
     }
+    document.body.classList.toggle('mobile-fit-active', fitMode);
     $('quickToggleFitBtn').textContent = `Adjust Fit: ${fitMode ? 'ON' : 'OFF'}`;
     $('quickToggleFitBtn').className = fitMode
       ? 'px-3 py-1 rounded-full bg-berry text-onAccent border border-berry shadow-sm transition font-medium'
       : 'px-3 py-1 rounded-full border border-transparent hover:text-berry hover:bg-berrySoft/50 transition font-medium';
     $('fitPanel').classList.toggle('hidden', !fitMode);
+    if (isMobileViewport()) {
+      const scrollBody = $('sheetScrollBody');
+      if (scrollBody) scrollBody.scrollTop = 0;
+      setSheetDetent(fitMode ? 'compact' : (activeTab === 'closet' ? 'expanded' : 'split'));
+    }
     if (fitMode) renderFitPanel();
     if (activeTab === 'style') renderSlotControls();
     renderStage();
@@ -3232,12 +3567,14 @@
     if (!data || !data.configured || !data.available || !data.current || !data.daily) {
       pill.classList.add('hidden');
       pill.classList.remove('inline-flex');
+      closeWeatherPopover();
       return;
     }
 
+    const highLowText = `H ${Math.round(data.daily.high)}° / L ${Math.round(data.daily.low)}°`;
     $('weatherIcon').textContent = getWmoWeatherIcon(data.current.weather_code);
     $('weatherCurrentTemp').textContent = `${Math.round(data.current.temperature)}°`;
-    $('weatherHighLow').textContent = `H ${Math.round(data.daily.high)}° / L ${Math.round(data.daily.low)}°`;
+    $('weatherHighLow').textContent = highLowText;
 
     const precip = Number(data.daily.precipitation_probability_max || 0);
     const precipWrap = $('weatherPrecipWrap');
@@ -3248,6 +3585,17 @@
     } else {
       precipWrap.classList.add('hidden');
       precipWrap.classList.remove('inline-flex');
+    }
+
+    const popLoc = $('weatherPopoverLoc');
+    const popForecast = $('weatherPopoverForecast');
+    if (popLoc) {
+      popLoc.textContent = (data.location && data.location.display_name) ? data.location.display_name : 'Weather';
+    }
+    if (popForecast) {
+      popForecast.innerHTML = precip >= 20
+        ? `<span>${escapeHtml(highLowText)}</span><span class="opacity-45" aria-hidden="true">·</span><span class="icon-pill"><span class="ui-icon ui-icon--weather" aria-hidden="true">\u2602\uFE0E</span><span>${Math.round(precip)}%</span></span>`
+        : `<span>${escapeHtml(highLowText)}</span>`;
     }
 
     const label = data.location && data.location.display_name
@@ -3356,11 +3704,23 @@
     });
   }
 
+  const THEME_META_COLORS = {
+    rosewater: '#FAF6F4',
+    matcha:    '#F6F7F2',
+    chambray:  '#F5F7FB',
+    espresso:  '#181415',
+    starlight: '#131720'
+  };
+
   function applyTheme(themeId, { persistLocal = true, renderPalette = true } = {}) {
     const valid = VALID_THEME_IDS.has(themeId) ? themeId : 'rosewater';
     currentTheme = valid;
     state.theme = valid;
     document.documentElement.dataset.theme = valid;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta && THEME_META_COLORS[valid]) {
+      themeMeta.setAttribute('content', THEME_META_COLORS[valid]);
+    }
     if (persistLocal) {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, valid);
@@ -3471,8 +3831,31 @@
   }
 
   // Settings modal & weather listeners
-  $('openSettingsBtn').onclick = openSettingsModal;
-  $('weatherPill').onclick = openSettingsModal;
+  $('openSettingsBtn').onclick = () => {
+    closeWeatherPopover();
+    closeOutfitActionMenu();
+    openSettingsModal();
+  };
+  $('weatherPill').onclick = (e) => {
+    if (isMobileViewport()) {
+      e.stopPropagation();
+      closeOutfitActionMenu();
+      const pop = $('weatherPopover');
+      if (pop) pop.classList.toggle('hidden');
+      return;
+    }
+    openSettingsModal();
+  };
+  if ($('weatherPopoverSettingsBtn')) {
+    $('weatherPopoverSettingsBtn').onclick = (e) => {
+      e.stopPropagation();
+      closeWeatherPopover();
+      openSettingsModal();
+    };
+  }
+  if ($('weatherPopover')) {
+    $('weatherPopover').addEventListener('click', (e) => e.stopPropagation());
+  }
   $('closeSettingsModalBtn').onclick = () => $('settingsModal').classList.add('hidden');
   $('settingsModal').onclick = (e) => {
     if (e.target === $('settingsModal')) $('settingsModal').classList.add('hidden');
@@ -3535,6 +3918,8 @@
   };
 
   // Collapsible drawer listeners
+  $('styleFiltersBody').classList.toggle('hidden', !styleFiltersOpen);
+  $('styleFiltersChevron').textContent = styleFiltersOpen ? '▾' : '▸';
   $('toggleStyleFiltersBtn').onclick = () => {
     styleFiltersOpen = !styleFiltersOpen;
     $('styleFiltersBody').classList.toggle('hidden', !styleFiltersOpen);
@@ -3575,15 +3960,84 @@
     renderClosetGrid();
   };
 
-  $('clearStageBtn').onclick = () => {
+  function clearAvatarStage() {
+    if (dirtyFitItemIds.size) flushDirtyFitSaves();
     equipped = emptyEquipped();
+    activeEquippedOutfitId = null;
+    syncActiveOutfitHighlight();
     setSelectedFitItem(null);
     renderStage();
     if (activeTab === 'style') renderSlotControls();
     if (fitMode) renderFitPanel();
-  };
+  }
 
+  $('clearStageBtn').onclick = clearAvatarStage;
   $('quickToggleFitBtn').onclick = toggleFitMode;
+
+  // Mobile floating translucent stage corner icon pills
+  ['mobileFitToggleBtn', 'mobileClearStageBtn', 'mobileAddPhotoBtn'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('pointerdown', (e) => e.stopPropagation());
+  });
+  if ($('mobileFitToggleBtn')) {
+    $('mobileFitToggleBtn').onclick = (e) => {
+      e.stopPropagation();
+      toggleFitMode();
+    };
+  }
+  if ($('mobileClearStageBtn')) {
+    $('mobileClearStageBtn').onclick = (e) => {
+      e.stopPropagation();
+      clearAvatarStage();
+    };
+  }
+  if ($('mobileAddPhotoBtn')) {
+    $('mobileAddPhotoBtn').onclick = (e) => {
+      e.stopPropagation();
+      const precheckItemIds = slotsToPayload(equipped).item_ids;
+      const linkedOutfitId = (activeEquippedOutfitId !== null && state.outfits.some(o => o.id === activeEquippedOutfitId))
+        ? activeEquippedOutfitId
+        : null;
+      openPhotoModal({ outfitId: linkedOutfitId, precheckItemIds });
+    };
+  }
+
+  // Mobile outfit card action menu popover listeners
+  if ($('outfitActionMenu')) {
+    $('outfitActionMenu').addEventListener('click', (e) => e.stopPropagation());
+  }
+  if ($('outfitActionEditBtn')) {
+    $('outfitActionEditBtn').onclick = () => {
+      const target = openActionMenuOutfit;
+      closeOutfitActionMenu();
+      if (target) openEditOutfitModal(target);
+    };
+  }
+  if ($('outfitActionPhotosBtn')) {
+    $('outfitActionPhotosBtn').onclick = () => {
+      const target = openActionMenuOutfit;
+      closeOutfitActionMenu();
+      if (target) openOutfitPhotosLightbox(target);
+    };
+  }
+  if ($('outfitActionDeleteBtn')) {
+    $('outfitActionDeleteBtn').onclick = () => {
+      const target = openActionMenuOutfit;
+      closeOutfitActionMenu();
+      if (target) deleteOutfit(target);
+    };
+  }
+
+  document.addEventListener('click', () => {
+    closeWeatherPopover();
+    closeOutfitActionMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeWeatherPopover();
+      closeOutfitActionMenu();
+    }
+  });
 
   $('modeBoxBtn').onclick = () => { fitSubMode = 'box'; renderFitPanel(); renderStage(); };
   $('modeWarpBtn').onclick = () => { fitSubMode = 'warp'; renderFitPanel(); renderStage(); };
@@ -4449,11 +4903,14 @@
 
     if (linkedOutfit) {
       equipped = normalizeSlotsObject(linkedOutfit.slots, linkedOutfit.item_ids);
+      activeEquippedOutfitId = linkedOutfit.id;
     } else if (photo.item_ids && photo.item_ids.length) {
       equipped = normalizeSlotsObject(null, photo.item_ids);
+      activeEquippedOutfitId = null;
     } else {
       return;
     }
+    syncActiveOutfitHighlight();
 
     $('photoLightboxModal').classList.add('hidden');
     $('itemPhotosModal').classList.add('hidden');
@@ -4579,7 +5036,14 @@
     }
   });
 
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+
   initHeaderGreeting();
+  initMobileSheet();
   loadState();
   loadWeather();
   setInterval(loadWeather, WEATHER_REFRESH_MS);

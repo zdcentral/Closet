@@ -386,6 +386,19 @@ app.get(['/', '/index.html'], (req, res) => {
   res.type('html').send(INDEX_HTML);
 });
 
+app.get('/sw.js', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.sendFile(path.join(PUBLIC_DIR, 'sw.js'));
+});
+
+app.get('/manifest.webmanifest', (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.sendFile(path.join(PUBLIC_DIR, 'manifest.webmanifest'));
+});
+
 // Serve static frontend assets with sensible cache headers
 app.use(
   express.static(PUBLIC_DIR, {
