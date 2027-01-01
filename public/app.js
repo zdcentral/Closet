@@ -125,11 +125,11 @@
   const underGhostCtx = underGhostCanvas.getContext('2d');
 
   const CLOTHING_SLOTS = [
-    { id: 'outerwear', label: 'Outerwear', categories: ['outerwear'] },
-    { id: 'overshirt', label: 'Overshirt', categories: ['top', 'outerwear'] },
-    { id: 'top',       label: 'Top',       categories: ['top'] },
-    { id: 'bottom',    label: 'Bottom',    categories: ['bottom'] },
-    { id: 'shoes',     label: 'Shoes',     categories: ['shoes'] }
+    { id: 'outerwear', label: 'Outerwear', cycleLabel: 'Jacket',     categories: ['outerwear'] },
+    { id: 'overshirt', label: 'Overshirt', cycleLabel: 'Overshirt',  categories: ['top', 'outerwear'] },
+    { id: 'top',       label: 'Top',       cycleLabel: 'Undershirt', categories: ['top'] },
+    { id: 'bottom',    label: 'Bottom',    cycleLabel: 'Bottom',     categories: ['bottom'] },
+    { id: 'shoes',     label: 'Shoes',     cycleLabel: 'Shoes',      categories: ['shoes'] }
   ];
 
   const SLOT_ORDER_WEIGHT = { shoes: 0, bottom: 1, top: 2, overshirt: 3, outerwear: 4 };
@@ -301,9 +301,9 @@
     if (doOverlay) renderFitOverlay(activeItems);
   }
 
-  function syncMobileStagePills(activeItems) {
-    const fitBtn = $('mobileFitToggleBtn');
-    const clearBtn = $('mobileClearStageBtn');
+  function syncStagePills(activeItems) {
+    const fitBtn = $('quickToggleFitBtn');
+    const clearBtn = $('clearStageBtn');
     const items = activeItems || getEquippedItemsSorted();
     if (fitBtn) {
       fitBtn.classList.toggle('is-active', fitMode);
@@ -327,7 +327,7 @@
     renderAvatarCanvas(activeItems);
     renderClothingCanvas(activeItems);
     renderFitOverlay(activeItems);
-    syncMobileStagePills(activeItems);
+    syncStagePills(activeItems);
   }
 
   function getAllOutfitTags() {
@@ -787,8 +787,8 @@
       return;
     }
 
-    const yMap = { expanded: '0dvh', split: '40dvh', compact: '56dvh' };
-    const reserveMap = { expanded: '48dvh', split: '48dvh', compact: '32dvh' };
+    const yMap = { expanded: '0dvh', split: '40dvh', compact: '60dvh' };
+    const reserveMap = { expanded: '48dvh', split: '48dvh', compact: '28dvh' };
     const root = document.documentElement;
     const sheet = $('sheetContainer');
     if (sheet) sheet.style.removeProperty('--sheet-y');
@@ -847,7 +847,9 @@
       const startY = e.clientY;
       const sheetH = sheet.getBoundingClientRect().height || (window.innerHeight * 0.88);
       const splitY = sheetH * (40 / 88);
-      const compactY = sheetH * (56 / 88);
+      const compactY = sheetH * (60 / 88);
+      const compactVisiblePx = sheetH - compactY;
+      const splitVisiblePx = sheetH - splitY;
       const detentYMap = { expanded: 0, split: splitY, compact: compactY };
       const startDetent = sheetDetent;
       const startOffset = detentYMap[startDetent] ?? splitY;
@@ -878,6 +880,9 @@
 
         currentY = Math.max(0, Math.min(compactY, startOffset + dy));
         sheet.style.setProperty('--sheet-y', `${currentY.toFixed(1)}px`);
+        const liveVisiblePx = sheetH - currentY;
+        const liveReservePx = Math.max(compactVisiblePx, Math.min(splitVisiblePx, liveVisiblePx));
+        document.documentElement.style.setProperty('--sheet-stage-reserve', `${liveReservePx.toFixed(1)}px`);
       };
 
       const finish = (ev) => {
@@ -974,8 +979,7 @@
     if (isMobileViewport() && fitMode) {
       fitMode = false;
       document.body.classList.remove('mobile-fit-active');
-      $('quickToggleFitBtn').textContent = 'Adjust Fit: OFF';
-      $('quickToggleFitBtn').className = 'px-3 py-1 rounded-full border border-transparent hover:text-berry hover:bg-berrySoft/50 transition font-medium';
+      syncStagePills();
     }
 
     updateTabVisibility(tab);
@@ -1523,8 +1527,9 @@
     const container = $('slotControls');
     const frag = document.createDocumentFragment();
 
-    // 1. Core clothing slots (including Overshirt mid-layer between Outerwear and Top)
+    // 1. Core clothing slots (including Overshirt mid-layer between Jacket and Undershirt)
     CLOTHING_SLOTS.forEach(slot => {
+      const displayLabel = slot.cycleLabel || slot.label;
       const pool = getFilteredItemsByCategories(slot.categories, getSlotExcludeIds(slot.id));
       const currentItem = getItemById(equipped[slot.id]);
       const row = document.createElement('div');
@@ -1540,14 +1545,14 @@
               : ''}
           </div>
           <div class="min-w-0 flex-1">
-            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe leading-tight">${escapeHtml(slot.label)} <span class="opacity-70">(${pool.length})</span></div>
+            <div class="text-[11px] font-medium uppercase tracking-wider text-taupe leading-tight">${escapeHtml(displayLabel)} <span class="opacity-70">(${pool.length})</span></div>
             <div class="text-sm font-semibold text-espresso truncate mt-0.5">${currentItem ? escapeHtml(currentItem.name) : '<span class="text-taupe/60 font-normal">None</span>'}</div>
           </div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
-          <button type="button" data-slot="${escapeHtml(slot.id)}" data-dir="-1" aria-label="Previous ${escapeHtml(slot.label)}" class="cycle-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u2039</span></button>
-          <button type="button" data-slot="${escapeHtml(slot.id)}" data-dir="1" aria-label="Next ${escapeHtml(slot.label)}" class="cycle-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u203A</span></button>
-          <button type="button" data-slot="${escapeHtml(slot.id)}" aria-label="Remove ${escapeHtml(slot.label)}" class="clear-slot-btn slot-step-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-8 h-8 rounded-full text-sm transition" title="Remove"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
+          <button type="button" data-slot="${escapeHtml(slot.id)}" data-dir="-1" aria-label="Previous ${escapeHtml(displayLabel)}" class="cycle-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u2039</span></button>
+          <button type="button" data-slot="${escapeHtml(slot.id)}" data-dir="1" aria-label="Next ${escapeHtml(displayLabel)}" class="cycle-btn slot-step-btn bg-ivory hover:bg-berry hover:text-onAccent text-espresso border border-sand hover:border-berry w-8 h-8 rounded-full transition ${!pool.length ? 'opacity-40 cursor-not-allowed' : ''}" ${!pool.length ? 'disabled' : ''}><span class="ui-icon ui-icon--chevron" aria-hidden="true">\u203A</span></button>
+          <button type="button" data-slot="${escapeHtml(slot.id)}" aria-label="Remove ${escapeHtml(displayLabel)}" class="clear-slot-btn slot-step-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-8 h-8 rounded-full text-sm transition" title="Remove"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
       frag.appendChild(row);
@@ -3426,10 +3431,7 @@
       if (activeTab === 'closet') updateTabVisibility('style');
     }
     document.body.classList.toggle('mobile-fit-active', fitMode);
-    $('quickToggleFitBtn').textContent = `Adjust Fit: ${fitMode ? 'ON' : 'OFF'}`;
-    $('quickToggleFitBtn').className = fitMode
-      ? 'px-3 py-1 rounded-full bg-berry text-onAccent border border-berry shadow-sm transition font-medium'
-      : 'px-3 py-1 rounded-full border border-transparent hover:text-berry hover:bg-berrySoft/50 transition font-medium';
+    syncStagePills();
     $('fitPanel').classList.toggle('hidden', !fitMode);
     if (isMobileViewport()) {
       const scrollBody = $('sheetScrollBody');
@@ -3971,26 +3973,19 @@
     if (fitMode) renderFitPanel();
   }
 
-  $('clearStageBtn').onclick = clearAvatarStage;
-  $('quickToggleFitBtn').onclick = toggleFitMode;
-
-  // Mobile floating translucent stage corner icon pills
-  ['mobileFitToggleBtn', 'mobileClearStageBtn', 'mobileAddPhotoBtn'].forEach(id => {
+  // Unified frosted overlay pills inside the avatar stage (prevent leakage to fit drag/erase handlers)
+  ['quickToggleFitBtn', 'clearStageBtn', 'mobileAddPhotoBtn'].forEach(id => {
     const el = $(id);
     if (el) el.addEventListener('pointerdown', (e) => e.stopPropagation());
   });
-  if ($('mobileFitToggleBtn')) {
-    $('mobileFitToggleBtn').onclick = (e) => {
-      e.stopPropagation();
-      toggleFitMode();
-    };
-  }
-  if ($('mobileClearStageBtn')) {
-    $('mobileClearStageBtn').onclick = (e) => {
-      e.stopPropagation();
-      clearAvatarStage();
-    };
-  }
+  $('quickToggleFitBtn').onclick = (e) => {
+    e.stopPropagation();
+    toggleFitMode();
+  };
+  $('clearStageBtn').onclick = (e) => {
+    e.stopPropagation();
+    clearAvatarStage();
+  };
   if ($('mobileAddPhotoBtn')) {
     $('mobileAddPhotoBtn').onclick = (e) => {
       e.stopPropagation();

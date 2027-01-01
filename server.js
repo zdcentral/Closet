@@ -245,8 +245,17 @@ const ALLOWED_IMAGE_FORMATS = new Set(['png', 'jpeg', 'webp', 'gif', 'avif']);
 
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 const MAX_INPUT_PIXELS = 40_000_000;       // Guard against decompression bombs
-const FULL_IMAGE_MAX_DIM = 1280;
-const THUMB_IMAGE_MAX_DIM = 320;
+
+// Server-side WebP conversion settings (applies to new uploads only)
+const WEBP_GARMENT_QUALITY = 65;
+const WEBP_AVATAR_QUALITY = 65;
+const WEBP_PHOTO_QUALITY = 60;
+const WEBP_THUMB_QUALITY = 60;
+const WEBP_ALPHA_QUALITY = 95;
+const MAX_GARMENT_DIM = 1400;
+const MAX_AVATAR_DIM = 1600;
+const MAX_PHOTO_DIM = 1400;
+const MAX_THUMB_DIM = 400;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -686,7 +695,19 @@ function validateSplitConfig(raw) {
   };
 }
 
-async function processAndSaveImage(buffer, prefix, { makeThumb = false, maxDim = FULL_IMAGE_MAX_DIM } = {}) {
+async function processAndSaveImage(
+  buffer,
+  prefix,
+  {
+    maxDim = MAX_GARMENT_DIM,
+    quality = WEBP_GARMENT_QUALITY,
+    alphaQuality = WEBP_ALPHA_QUALITY,
+    preserveAlpha = true,
+    makeThumb = false,
+    thumbMaxDim = MAX_THUMB_DIM,
+    thumbQuality = WEBP_THUMB_QUALITY
+  } = {}
+) {
   let metadata;
   try {
     metadata = await sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).metadata();
@@ -707,36 +728,58 @@ async function processAndSaveImage(buffer, prefix, { makeThumb = false, maxDim =
   const fullDest = path.join(UPLOADS_DIR, fullFilename);
 
   const pipeline = sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).rotate();
+  const fullWebpOptions = preserveAlpha
+    ? { quality, alphaQuality, effort: 4 }
+    : { quality, effort: 4 };
 
-  await pipeline
-    .clone()
-    .resize({
-      width: maxDim,
-      height: maxDim,
-      fit: 'inside',
-      withoutEnlargement: true
-    })
-    .webp({ quality: 86, alphaQuality: 95 })
-    .toFile(fullDest);
+  try {
+    await pipeline
+      .clone()
+      .resize({
+        width: maxDim,
+        height: maxDim,
+        fit: 'inside',
+        withoutEnlargement: true
+      })
+      .webp(fullWebpOptions)
+      .toFile(fullDest);
+  } catch (err) {
+    await safeUnlinkUpload(`/uploads/${fullFilename}`);
+    if (!err.code) {
+      const badImg = new Error('Invalid or corrupted image file');
+      badImg.status = 400;
+      throw badImg;
+    }
+    throw err;
+  }
 
   let thumbPath = null;
   if (makeThumb) {
     const thumbFilename = `thumb-${id}.webp`;
     const thumbDest = path.join(UPLOADS_DIR, thumbFilename);
+    const thumbWebpOptions = preserveAlpha
+      ? { quality: thumbQuality, alphaQuality, effort: 4 }
+      : { quality: thumbQuality, effort: 4 };
     try {
       await pipeline
         .clone()
         .resize({
-          width: THUMB_IMAGE_MAX_DIM,
-          height: THUMB_IMAGE_MAX_DIM,
+          width: thumbMaxDim,
+          height: thumbMaxDim,
           fit: 'inside',
           withoutEnlargement: true
         })
-        .webp({ quality: 80, alphaQuality: 90 })
+        .webp(thumbWebpOptions)
         .toFile(thumbDest);
       thumbPath = `/uploads/${thumbFilename}`;
     } catch (err) {
       await safeUnlinkUpload(`/uploads/${fullFilename}`);
+      await safeUnlinkUpload(`/uploads/${thumbFilename}`);
+      if (!err.code) {
+        const badImg = new Error('Invalid or corrupted image file');
+        badImg.status = 400;
+        throw badImg;
+      }
       throw err;
     }
   }
@@ -969,7 +1012,13 @@ async function handleAvatarUpload(req, res, next) {
     }
 
     const old = stmts.getSetting.get(settingKey);
-    const { imagePath } = await processAndSaveImage(req.file.buffer, `avatar-${variant}`, { makeThumb: false });
+    const { imagePath } = await processAndSaveImage(req.file.buffer, `avatar-${variant}`, {
+      maxDim: MAX_AVATAR_DIM,
+      quality: WEBP_AVATAR_QUALITY,
+      alphaQuality: WEBP_ALPHA_QUALITY,
+      preserveAlpha: true,
+      makeThumb: false
+    });
 
     try {
       stmts.upsertSetting.run(settingKey, imagePath);
@@ -1038,7 +1087,15 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
     }
 
     const defaults = CATEGORY_DEFAULTS[category];
-    const { imagePath, thumbPath } = await processAndSaveImage(req.file.buffer, 'item', { makeThumb: true });
+    const { imagePath, thumbPath } = await processAndSaveImage(req.file.buffer, 'item', {
+      maxDim: MAX_GARMENT_DIM,
+      quality: WEBP_GARMENT_QUALITY,
+      alphaQuality: WEBP_ALPHA_QUALITY,
+      preserveAlpha: true,
+      makeThumb: true,
+      thumbMaxDim: MAX_THUMB_DIM,
+      thumbQuality: WEBP_THUMB_QUALITY
+    });
 
     let info;
     try {
@@ -1342,8 +1399,6 @@ app.delete('/api/outfit-categories/:name', (req, res) => {
 });
 
 // Real-life outfit photo gallery & bidirectional item/outfit tagging
-const PHOTO_MAX_DIM = 1400;
-
 function parsePhotoItemIdsInput(raw) {
   if (raw === undefined || raw === null || raw === '') {
     return { provided: false, ids: [] };
@@ -1512,8 +1567,10 @@ app.post('/api/photos', upload.single('image'), async (req, res, next) => {
     }
 
     const { imagePath } = await processAndSaveImage(req.file.buffer, 'photo', {
-      makeThumb: false,
-      maxDim: PHOTO_MAX_DIM
+      maxDim: MAX_PHOTO_DIM,
+      quality: WEBP_PHOTO_QUALITY,
+      preserveAlpha: false,
+      makeThumb: false
     });
     const filename = path.basename(imagePath);
 

@@ -93,31 +93,19 @@
           </div>
           <canvas id="clothingCanvas" width="720" height="1280" class="absolute inset-0 w-full h-full pointer-events-none z-10"></canvas>
           <div id="fitOverlay" class="hidden absolute inset-0 z-20"></div>
-        </div>
 
-        <!-- Mobile-only Floating Translucent Stage Corner Icon Pills -->
-        <div class="mobile-stage-pills" aria-label="Stage quick actions">
-          <button id="mobileFitToggleBtn" type="button" title="Adjust Fit" aria-label="Toggle Adjust Fit" class="stage-float-pill stage-float-pill--fit">
-            <span class="ui-icon" aria-hidden="true">&#x270E;</span>
-          </button>
-          <div class="stage-float-group-br">
-            <button id="mobileClearStageBtn" type="button" title="Clear Avatar" aria-label="Clear Avatar" class="stage-float-pill stage-float-pill--clear">
-              <span class="ui-icon" aria-hidden="true">&times;</span>
-            </button>
+          <!-- Unified Frosted Overlay Pills inside the Avatar Box (Desktop & Mobile) -->
+          <div class="stage-overlay-pills" aria-label="Stage quick actions">
             <button id="mobileAddPhotoBtn" type="button" title="Add Outfit Photo" aria-label="Add Outfit Photo" class="stage-float-pill stage-float-pill--photo">
               <span class="ui-icon" aria-hidden="true">&#x25EB;</span>
             </button>
+            <button id="quickToggleFitBtn" type="button" title="Adjust Fit" aria-label="Adjust Fit" aria-pressed="false" class="stage-float-pill stage-float-pill--fit">
+              <span class="ui-icon" aria-hidden="true">&#x270E;</span>
+            </button>
+            <button id="clearStageBtn" type="button" title="Clear equipped items" aria-label="Clear" class="stage-float-pill stage-float-pill--clear is-empty">
+              <span>Clear</span>
+            </button>
           </div>
-        </div>
-
-        <!-- Desktop quick actions below stage -->
-        <div class="desktop-stage-actions w-full max-w-[400px] flex items-center justify-between text-xs text-taupe px-1">
-          <button id="quickToggleFitBtn" class="px-3 py-1 rounded-full border border-transparent hover:text-berry hover:bg-berrySoft/50 transition font-medium">
-            Adjust Fit: OFF
-          </button>
-          <button id="clearStageBtn" class="icon-btn px-2.5 py-1 rounded-full hover:text-berry hover:bg-berrySoft/50 transition font-medium">
-            <span class="ui-icon" aria-hidden="true">&times;</span><span>Clear Avatar</span>
-          </button>
         </div>
       </section>
 
