@@ -180,7 +180,7 @@
   let activeOutfitTagFilter = '';
   let activeEquippedOutfitId = null;
   let openActionMenuOutfit = null;
-  let sheetDetent = 'split';     // 'compact' | 'split' | 'expanded'
+  let sheetDetent = 'split';     // 'collapsed' | 'fit' | 'split' | 'expanded'
   let sheetSnapTimer = 0;
   let modalSelectedTags = new Set();
   let sessionCustomTags = [];
@@ -768,16 +768,37 @@
     root.style.removeProperty('--sheet-y');
     root.style.removeProperty('--sheet-offset');
     root.style.removeProperty('--sheet-stage-reserve');
+    root.style.removeProperty('--sheet-dock-base');
     const sheet = $('sheetContainer');
     if (sheet) {
-      sheet.classList.remove('is-dragging');
+      sheet.classList.remove('is-dragging', 'is-collapsed');
       sheet.style.removeProperty('--sheet-y');
     }
     document.body.classList.remove('sheet-dragging');
   }
 
+  function syncDockHeightVar() {
+    const handleBtn = $('sheetHandleBtn');
+    const nav = $('sheetNav');
+    const sheet = $('sheetContainer');
+    let basePx = 76;
+    if (handleBtn && nav) {
+      const h = handleBtn.getBoundingClientRect().height;
+      const n = nav.getBoundingClientRect().height;
+      const measured = Math.ceil(h + n + 16);
+      if (measured >= 56 && measured <= 140) {
+        basePx = measured;
+        document.documentElement.style.setProperty('--sheet-dock-base', `${basePx}px`);
+      }
+    }
+    const resolved = sheet ? parseFloat(getComputedStyle(sheet).scrollMarginBottom) : NaN;
+    return (Number.isFinite(resolved) && resolved >= 56) ? resolved : basePx;
+  }
+
   function setSheetDetent(detent) {
-    const valid = (detent === 'compact' || detent === 'split' || detent === 'expanded') ? detent : 'split';
+    const valid = (detent === 'collapsed' || detent === 'fit' || detent === 'split' || detent === 'expanded')
+      ? detent
+      : 'split';
     sheetDetent = valid;
     closeOutfitActionMenu();
     closeWeatherPopover();
@@ -787,11 +808,26 @@
       return;
     }
 
-    const yMap = { expanded: '0dvh', split: '40dvh', compact: '60dvh' };
-    const reserveMap = { expanded: '48dvh', split: '48dvh', compact: '28dvh' };
+    syncDockHeightVar();
+
+    const yMap = {
+      expanded: '0dvh',
+      split: '40dvh',
+      fit: '54dvh',
+      collapsed: 'calc(88dvh - var(--sheet-dock-height))'
+    };
+    const reserveMap = {
+      expanded: '48dvh',
+      split: '48dvh',
+      fit: '34dvh',
+      collapsed: 'var(--sheet-dock-height)'
+    };
     const root = document.documentElement;
     const sheet = $('sheetContainer');
-    if (sheet) sheet.style.removeProperty('--sheet-y');
+    if (sheet) {
+      sheet.style.removeProperty('--sheet-y');
+      sheet.classList.toggle('is-collapsed', valid === 'collapsed');
+    }
     root.style.setProperty('--sheet-y', yMap[valid]);
     root.style.setProperty('--sheet-offset', yMap[valid]);
     root.style.setProperty('--sheet-stage-reserve', reserveMap[valid]);
@@ -823,12 +859,10 @@
     if (handleBtn) {
       handleBtn.addEventListener('click', () => {
         if (!isMobileViewport()) return;
-        if (sheetDetent === 'expanded') {
-          setSheetDetent('split');
-        } else if (sheetDetent === 'compact') {
-          setSheetDetent('split');
+        if (sheetDetent === 'collapsed') {
+          setSheetDetent(fitMode ? 'fit' : (activeTab === 'closet' ? 'expanded' : 'split'));
         } else {
-          setSheetDetent('expanded');
+          setSheetDetent('collapsed');
         }
       });
     }
@@ -845,12 +879,13 @@
 
       const pointerId = e.pointerId;
       const startY = e.clientY;
+      const dockPx = syncDockHeightVar();
       const sheetH = sheet.getBoundingClientRect().height || (window.innerHeight * 0.88);
       const splitY = sheetH * (40 / 88);
-      const compactY = sheetH * (60 / 88);
-      const compactVisiblePx = sheetH - compactY;
+      const fitY = sheetH * (54 / 88);
+      const collapsedY = Math.max(splitY + 24, sheetH - dockPx);
       const splitVisiblePx = sheetH - splitY;
-      const detentYMap = { expanded: 0, split: splitY, compact: compactY };
+      const detentYMap = { expanded: 0, split: splitY, fit: fitY, collapsed: collapsedY };
       const startDetent = sheetDetent;
       const startOffset = detentYMap[startDetent] ?? splitY;
 
@@ -868,6 +903,7 @@
           dragging = true;
           closeOutfitActionMenu();
           closeWeatherPopover();
+          sheet.classList.remove('is-collapsed');
           sheet.classList.add('is-dragging');
           document.body.classList.add('sheet-dragging');
         }
@@ -878,10 +914,10 @@
         prevY = ev.clientY;
         prevT = now;
 
-        currentY = Math.max(0, Math.min(compactY, startOffset + dy));
+        currentY = Math.max(0, Math.min(collapsedY, startOffset + dy));
         sheet.style.setProperty('--sheet-y', `${currentY.toFixed(1)}px`);
         const liveVisiblePx = sheetH - currentY;
-        const liveReservePx = Math.max(compactVisiblePx, Math.min(splitVisiblePx, liveVisiblePx));
+        const liveReservePx = Math.max(dockPx, Math.min(splitVisiblePx, liveVisiblePx));
         document.documentElement.style.setProperty('--sheet-stage-reserve', `${liveReservePx.toFixed(1)}px`);
       };
 
@@ -901,7 +937,7 @@
         document.body.classList.remove('sheet-dragging');
         sheet.style.removeProperty('--sheet-y');
 
-        const order = ['expanded', 'split', 'compact'];
+        const order = fitMode ? ['expanded', 'split', 'fit', 'collapsed'] : ['expanded', 'split', 'collapsed'];
         const startIdx = Math.max(0, order.indexOf(startDetent));
         let target;
 
@@ -910,11 +946,7 @@
         } else if (velocity > 0.45) {
           target = order[Math.min(order.length - 1, startIdx + 1)];
         } else {
-          const candidates = [
-            { name: 'expanded', y: 0 },
-            { name: 'split', y: splitY },
-            { name: 'compact', y: compactY }
-          ];
+          const candidates = order.map(name => ({ name, y: detentYMap[name] }));
           candidates.sort((a, b) => Math.abs(a.y - currentY) - Math.abs(b.y - currentY));
           target = candidates[0].name;
         }
@@ -931,7 +963,7 @@
     const syncViewportMode = () => {
       cachedOverlayRect = null;
       if (isMobileViewport()) {
-        setSheetDetent(fitMode ? 'compact' : (activeTab === 'closet' ? 'expanded' : sheetDetent));
+        setSheetDetent(fitMode ? 'fit' : (activeTab === 'closet' && sheetDetent !== 'collapsed' ? 'expanded' : sheetDetent));
       } else {
         clearMobileSheetInlineStyles();
         closeWeatherPopover();
@@ -944,6 +976,10 @@
     } else if (typeof MOBILE_MQ.addListener === 'function') {
       MOBILE_MQ.addListener(syncViewportMode);
     }
+
+    window.addEventListener('resize', () => {
+      if (isMobileViewport()) syncDockHeightVar();
+    });
 
     syncViewportMode();
   }
@@ -976,7 +1012,17 @@
     closeWeatherPopover();
     closeOutfitActionMenu();
 
-    if (isMobileViewport() && fitMode) {
+    const mobile = isMobileViewport();
+    const wasSameTab = tab === activeTab;
+    const wasFitMode = fitMode;
+
+    // Tapping the already-active tab while open collapses the sheet back to the dock
+    if (mobile && !wasFitMode && wasSameTab && sheetDetent !== 'collapsed') {
+      setSheetDetent('collapsed');
+      return;
+    }
+
+    if (mobile && fitMode) {
       fitMode = false;
       document.body.classList.remove('mobile-fit-active');
       syncStagePills();
@@ -984,7 +1030,7 @@
 
     updateTabVisibility(tab);
 
-    if (isMobileViewport()) {
+    if (mobile) {
       const scrollBody = $('sheetScrollBody');
       if (scrollBody) scrollBody.scrollTop = 0;
       setSheetDetent(tab === 'closet' ? 'expanded' : 'split');
@@ -992,7 +1038,7 @@
 
     if (tab === 'closet') {
       renderClosetGrid();
-      if (isMobileViewport()) renderStage();
+      if (mobile) renderStage();
     } else {
       renderStage();
       if (tab === 'outfits') renderOutfits();
@@ -3436,7 +3482,7 @@
     if (isMobileViewport()) {
       const scrollBody = $('sheetScrollBody');
       if (scrollBody) scrollBody.scrollTop = 0;
-      setSheetDetent(fitMode ? 'compact' : (activeTab === 'closet' ? 'expanded' : 'split'));
+      setSheetDetent(fitMode ? 'fit' : 'collapsed');
     }
     if (fitMode) renderFitPanel();
     if (activeTab === 'style') renderSlotControls();
