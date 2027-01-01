@@ -4,12 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dressform</title>
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+  <meta name="theme-color" content="#FAF6F4" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Dressform" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,500;0,600;0,700;1,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <script>(function(){try{var t=localStorage.getItem('closet_theme');if(t==='rosewater'||t==='matcha'||t==='chambray'||t==='espresso'||t==='starlight'){document.documentElement.dataset.theme=t;}}catch(e){}})();</script>
+  <script>(function(){try{var c={rosewater:'#FAF6F4',matcha:'#F6F7F2',chambray:'#F5F7FB',espresso:'#181415',starlight:'#131720'};var t=localStorage.getItem('closet_theme');if(c[t]){document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',c[t]);}}catch(e){}})();</script>
   <link rel="stylesheet" href="/styles.css" />
   <script src="/app.js" defer></script>
 </head>

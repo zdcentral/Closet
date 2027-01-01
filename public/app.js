@@ -3356,11 +3356,23 @@
     });
   }
 
+  const THEME_META_COLORS = {
+    rosewater: '#FAF6F4',
+    matcha:    '#F6F7F2',
+    chambray:  '#F5F7FB',
+    espresso:  '#181415',
+    starlight: '#131720'
+  };
+
   function applyTheme(themeId, { persistLocal = true, renderPalette = true } = {}) {
     const valid = VALID_THEME_IDS.has(themeId) ? themeId : 'rosewater';
     currentTheme = valid;
     state.theme = valid;
     document.documentElement.dataset.theme = valid;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta && THEME_META_COLORS[valid]) {
+      themeMeta.setAttribute('content', THEME_META_COLORS[valid]);
+    }
     if (persistLocal) {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, valid);
@@ -4578,6 +4590,12 @@
       loadState({ silent: true });
     }
   });
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
 
   initHeaderGreeting();
   loadState();
