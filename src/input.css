@@ -259,10 +259,80 @@ body {
 }
 
 /* Mobile-only elements remain hidden on desktop (> 768px) */
-.mobile-stage-pills,
 .mobile-sheet-header,
-.outfit-card-more-btn {
+.outfit-card-more-btn,
+.stage-float-pill--photo {
   display: none;
+}
+
+/* Unified Frosted Overlay Pills inside the Avatar Box (Desktop & Mobile) */
+.stage-overlay-pills {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.stage-float-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  min-width: 36px;
+  border-radius: 9999px;
+  background: rgb(var(--rgb-bg-card) / 0.8);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1;
+  box-shadow: 0 2px 10px rgb(var(--rgb-backdrop) / 0.12);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, transform 0.12s ease;
+}
+
+.stage-float-pill:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) {
+  .stage-float-pill:not(.is-active):hover {
+    background: rgb(var(--rgb-bg-card) / 0.94);
+    border-color: var(--soft-accent-border);
+    color: var(--accent);
+  }
+}
+
+.stage-float-pill--fit {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: 36px;
+  padding: 0;
+  font-size: 15px;
+}
+
+.stage-float-pill--fit.is-active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+
+.stage-float-pill--clear {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 0 13px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.stage-float-pill--clear.is-empty {
+  opacity: 0.45;
 }
 
 /* ============================================================================
@@ -380,19 +450,23 @@ body {
     display: block;
     height: 100%;
     position: relative;
+    background: var(--bg-avatar);
   }
 
   #stageColumn {
     display: flex !important;
+    flex-direction: row;
     align-items: center;
     justify-content: center;
     position: relative;
+    box-sizing: border-box;
     width: 100%;
     height: calc(100% - var(--sheet-stage-reserve, 48dvh));
-    min-height: 160px;
-    padding: 8px 12px 16px;
+    min-height: 150px;
+    padding: 8px 12px 20px;
     gap: 0;
     background: var(--bg-avatar);
+    overflow: hidden;
     transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
@@ -401,7 +475,9 @@ body {
   }
 
   #avatarStage {
-    height: 100%;
+    flex: 0 1 auto;
+    min-height: 0;
+    height: min(100%, calc((100vw - 24px) * 16 / 9));
     width: auto;
     max-width: 100%;
     max-height: 100%;
@@ -411,62 +487,34 @@ body {
     box-shadow: none;
   }
 
-  .desktop-stage-actions {
-    display: none !important;
-  }
-
-  /* Floating Translucent Corner Icon Pills */
-  .mobile-stage-pills {
-    display: block;
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 25;
-  }
-
+  /* Compact inner pill placement on mobile stage */
   .stage-float-pill {
-    pointer-events: auto;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 36px;
-    min-height: 36px;
-    padding: 0 9px;
-    border-radius: 9999px;
-    background: rgb(var(--rgb-bg-card) / 0.8);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-primary);
-    font-size: 14px;
-    box-shadow: 0 2px 10px rgb(var(--rgb-backdrop) / 0.12);
-    touch-action: manipulation;
-    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    height: 32px;
+    min-width: 32px;
   }
 
   .stage-float-pill--fit {
+    left: 8px;
+    bottom: 8px;
+    width: 32px;
+    font-size: 14px;
+  }
+
+  .stage-float-pill--clear {
+    right: 8px;
+    bottom: 8px;
+    padding: 0 11px;
+    font-size: 11px;
+  }
+
+  .stage-float-pill--photo {
+    display: inline-flex;
     position: absolute;
-    top: 10px;
-    left: 10px;
-  }
-
-  .stage-float-pill--fit.is-active {
-    background: var(--accent);
-    color: var(--accent-text);
-    border-color: var(--accent);
-  }
-
-  .stage-float-group-br {
-    position: absolute;
-    right: 10px;
-    bottom: 16px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .stage-float-pill--clear.is-empty {
-    opacity: 0.45;
+    top: 8px;
+    right: 8px;
+    width: 32px;
+    padding: 0;
+    font-size: 14px;
   }
 
   /* 3. Draggable Bottom Sheet */
