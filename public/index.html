@@ -94,18 +94,16 @@
           <canvas id="clothingCanvas" width="720" height="1280" class="absolute inset-0 w-full h-full pointer-events-none z-10"></canvas>
           <div id="fitOverlay" class="hidden absolute inset-0 z-20"></div>
 
-          <!-- Unified Frosted Overlay Pills inside the Avatar Box (Desktop & Mobile) -->
-          <div class="stage-overlay-pills" aria-label="Stage quick actions">
-            <button id="mobileAddPhotoBtn" type="button" title="Add Outfit Photo" aria-label="Add Outfit Photo" class="stage-float-pill stage-float-pill--photo">
-              <span class="ui-icon" aria-hidden="true">&#x25EB;</span>
-            </button>
-            <button id="quickToggleFitBtn" type="button" title="Adjust Fit" aria-label="Adjust Fit" aria-pressed="false" class="stage-float-pill stage-float-pill--fit">
-              <span class="ui-icon" aria-hidden="true">&#x270E;</span>
-            </button>
-            <button id="clearStageBtn" type="button" title="Clear equipped items" aria-label="Clear" class="stage-float-pill stage-float-pill--clear is-empty">
-              <span>Clear</span>
-            </button>
-          </div>
+          <!-- Unified Frosted Overlay Pills directly inside #avatarStage (Desktop & Mobile) -->
+          <button id="mobileAddPhotoBtn" type="button" title="Add Outfit Photo" aria-label="Add Outfit Photo" class="stage-float-pill stage-float-pill--photo">
+            <span class="ui-icon" aria-hidden="true">&#x25EB;</span>
+          </button>
+          <button id="quickToggleFitBtn" type="button" title="Adjust Fit" aria-label="Adjust Fit" aria-pressed="false" class="stage-float-pill stage-float-pill--fit">
+            <span class="ui-icon" aria-hidden="true">&#x270E;</span>
+          </button>
+          <button id="clearStageBtn" type="button" title="Clear equipped items" aria-label="Clear" class="stage-float-pill stage-float-pill--clear is-empty">
+            <span>Clear</span>
+          </button>
         </div>
       </section>
 
