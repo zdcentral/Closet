@@ -763,24 +763,45 @@
     openActionMenuOutfit = null;
   }
 
+  let dockHeightProbe = null;
+
   function clearMobileSheetInlineStyles() {
     const root = document.documentElement;
     root.style.removeProperty('--sheet-y');
     root.style.removeProperty('--sheet-offset');
-    root.style.removeProperty('--sheet-stage-reserve');
     root.style.removeProperty('--sheet-dock-base');
+    root.style.removeProperty('--mobile-stage-height');
     const sheet = $('sheetContainer');
     if (sheet) {
       sheet.classList.remove('is-dragging', 'is-collapsed');
       sheet.style.removeProperty('--sheet-y');
     }
+    const stageColumn = $('stageColumn');
+    if (stageColumn) {
+      stageColumn.style.height = '';
+      stageColumn.style.maxHeight = '';
+    }
+    const avatarStage = $('avatarStage');
+    if (avatarStage) {
+      avatarStage.style.width = '';
+      avatarStage.style.height = '';
+    }
     document.body.classList.remove('sheet-dragging');
+  }
+
+  function ensureDockHeightProbe() {
+    if (dockHeightProbe && dockHeightProbe.isConnected) return dockHeightProbe;
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:fixed;bottom:0;left:0;width:0;height:var(--sheet-dock-height);pointer-events:none;visibility:hidden;z-index:-1;';
+    document.body.appendChild(probe);
+    dockHeightProbe = probe;
+    return probe;
   }
 
   function syncDockHeightVar() {
     const handleBtn = $('sheetHandleBtn');
     const nav = $('sheetNav');
-    const sheet = $('sheetContainer');
     let basePx = 76;
     if (handleBtn && nav) {
       const h = handleBtn.getBoundingClientRect().height;
@@ -791,8 +812,71 @@
         document.documentElement.style.setProperty('--sheet-dock-base', `${basePx}px`);
       }
     }
-    const resolved = sheet ? parseFloat(getComputedStyle(sheet).scrollMarginBottom) : NaN;
-    return (Number.isFinite(resolved) && resolved >= 56) ? resolved : basePx;
+    const probe = ensureDockHeightProbe();
+    const resolved = probe ? probe.getBoundingClientRect().height : NaN;
+    return (Number.isFinite(resolved) && resolved >= 56) ? Math.ceil(resolved) : basePx;
+  }
+
+  function getMobileViewportHeight() {
+    const docH = document.documentElement.clientHeight || 0;
+    const winH = window.innerHeight || 0;
+    const vvH = window.visualViewport ? window.visualViewport.height : 0;
+    const candidates = [docH, winH, vvH].filter(v => Number.isFinite(v) && v > 0);
+    return candidates.length ? Math.min(...candidates) : 700;
+  }
+
+  function updateMobileStageHeight({ detent = sheetDetent, liveSheetTopPx = null } = {}) {
+    if (!isMobileViewport()) {
+      clearMobileSheetInlineStyles();
+      return;
+    }
+
+    const header = $('appHeader');
+    const sheet = $('sheetContainer');
+    const stageColumn = $('stageColumn');
+    const avatarStage = $('avatarStage');
+
+    const topBarBottomPx = header ? Math.ceil(header.getBoundingClientRect().bottom) : 46;
+    const viewportH = getMobileViewportHeight();
+    const dockPx = syncDockHeightVar();
+    const sheetH = (sheet && sheet.offsetHeight) ? sheet.offsetHeight : (viewportH * 0.88);
+    const splitVisiblePx = sheetH * (48 / 88);
+    const fitVisiblePx = sheetH * (34 / 88);
+    const splitTopPx = viewportH - splitVisiblePx;
+
+    let targetSheetTopPx;
+    if (Number.isFinite(liveSheetTopPx)) {
+      targetSheetTopPx = Math.max(splitTopPx, liveSheetTopPx);
+    } else {
+      const targetVisiblePx = detent === 'collapsed'
+        ? dockPx
+        : (detent === 'fit' ? fitVisiblePx : splitVisiblePx);
+      targetSheetTopPx = viewportH - targetVisiblePx;
+    }
+
+    const padTop = 10;
+    const padBottom = 14;
+    const padX = 12;
+    const colH = Math.max(180, Math.floor(targetSheetTopPx - topBarBottomPx));
+    const availH = Math.max(150, colH - padTop - padBottom);
+    const availW = Math.max(120, Math.floor(window.innerWidth - padX * 2));
+
+    let stageH = availH;
+    let stageW = stageH * STAGE_RATIO;
+    if (stageW > availW) {
+      stageW = availW;
+      stageH = stageW / STAGE_RATIO;
+    }
+
+    document.documentElement.style.setProperty('--mobile-stage-height', `${colH}px`);
+    if (stageColumn) {
+      stageColumn.style.height = `${colH}px`;
+      stageColumn.style.maxHeight = `${colH}px`;
+    }
+    if (avatarStage) {
+      avatarStage.style.width = `${Math.floor(stageW)}px`;
+      avatarStage.style.height = `${Math.floor(stageH)}px`;
+    }
   }
 
   function setSheetDetent(detent) {
@@ -816,12 +900,6 @@
       fit: '54dvh',
       collapsed: 'calc(88dvh - var(--sheet-dock-height))'
     };
-    const reserveMap = {
-      expanded: '48dvh',
-      split: '48dvh',
-      fit: '34dvh',
-      collapsed: 'var(--sheet-dock-height)'
-    };
     const root = document.documentElement;
     const sheet = $('sheetContainer');
     if (sheet) {
@@ -830,14 +908,14 @@
     }
     root.style.setProperty('--sheet-y', yMap[valid]);
     root.style.setProperty('--sheet-offset', yMap[valid]);
-    root.style.setProperty('--sheet-stage-reserve', reserveMap[valid]);
+    updateMobileStageHeight({ detent: valid });
 
     cachedOverlayRect = null;
     clearTimeout(sheetSnapTimer);
     sheetSnapTimer = setTimeout(() => {
       cachedOverlayRect = null;
       if (fitMode) renderStage();
-    }, 300);
+    }, 310);
   }
 
   function initMobileSheet() {
@@ -873,18 +951,24 @@
       }, { passive: true });
     }
 
+    sheet.addEventListener('transitionend', (ev) => {
+      if (ev.target === sheet && ev.propertyName === 'transform' && isMobileViewport()) {
+        cachedOverlayRect = null;
+      }
+    });
+
     header.addEventListener('pointerdown', (e) => {
       if (!isMobileViewport()) return;
       if (e.isPrimary === false || (e.pointerType === 'mouse' && e.button !== 0)) return;
 
       const pointerId = e.pointerId;
       const startY = e.clientY;
+      const viewportH = getMobileViewportHeight();
       const dockPx = syncDockHeightVar();
-      const sheetH = sheet.getBoundingClientRect().height || (window.innerHeight * 0.88);
+      const sheetH = sheet.offsetHeight || sheet.getBoundingClientRect().height || (viewportH * 0.88);
       const splitY = sheetH * (40 / 88);
       const fitY = sheetH * (54 / 88);
       const collapsedY = Math.max(splitY + 24, sheetH - dockPx);
-      const splitVisiblePx = sheetH - splitY;
       const detentYMap = { expanded: 0, split: splitY, fit: fitY, collapsed: collapsedY };
       const startDetent = sheetDetent;
       const startOffset = detentYMap[startDetent] ?? splitY;
@@ -917,8 +1001,7 @@
         currentY = Math.max(0, Math.min(collapsedY, startOffset + dy));
         sheet.style.setProperty('--sheet-y', `${currentY.toFixed(1)}px`);
         const liveVisiblePx = sheetH - currentY;
-        const liveReservePx = Math.max(dockPx, Math.min(splitVisiblePx, liveVisiblePx));
-        document.documentElement.style.setProperty('--sheet-stage-reserve', `${liveReservePx.toFixed(1)}px`);
+        updateMobileStageHeight({ detent: startDetent, liveSheetTopPx: viewportH - liveVisiblePx });
       };
 
       const finish = (ev) => {
@@ -971,17 +1054,32 @@
       }
     };
 
+    const handleViewportResize = () => {
+      if (!isMobileViewport()) {
+        clearMobileSheetInlineStyles();
+        return;
+      }
+      cachedOverlayRect = null;
+      updateMobileStageHeight({ detent: sheetDetent });
+    };
+
     if (typeof MOBILE_MQ.addEventListener === 'function') {
       MOBILE_MQ.addEventListener('change', syncViewportMode);
     } else if (typeof MOBILE_MQ.addListener === 'function') {
       MOBILE_MQ.addListener(syncViewportMode);
     }
 
-    window.addEventListener('resize', () => {
-      if (isMobileViewport()) syncDockHeightVar();
-    });
+    window.addEventListener('resize', handleViewportResize);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', handleViewportResize);
+    }
 
     syncViewportMode();
+    requestAnimationFrame(() => {
+      if (isMobileViewport()) {
+        updateMobileStageHeight({ detent: sheetDetent });
+      }
+    });
   }
 
   function updateTabVisibility(tab) {

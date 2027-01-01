@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'dressform-shell-v1';
+const CACHE_NAME = 'dressform-shell-v2';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
