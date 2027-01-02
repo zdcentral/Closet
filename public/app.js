@@ -699,10 +699,15 @@
         headers: { 'Content-Type': 'application/json' },
         body: bodyStr
       });
-      // Only merge server response if no newer local edits occurred while in flight
-      if (fitSaveSeq.get(itemId) === seq && !dirtyFitItemIds.has(itemId)) {
-        state.items = state.items.map(i => i.id === updated.id ? updated : i);
-        rebuildItemIndex();
+      // Only merge server response if no newer local edits or active drag occurred while in flight
+      if (fitSaveSeq.get(itemId) === seq && !dirtyFitItemIds.has(itemId) && !isInteractingWithFit) {
+        const existing = getItemById(updated.id);
+        if (existing) {
+          Object.assign(existing, updated);
+        } else {
+          state.items = state.items.map(i => i.id === updated.id ? updated : i);
+          rebuildItemIndex();
+        }
       }
       if (showFeedback && itemId === selectedFitItemId && !dirtyFitItemIds.has(itemId)) {
         updateSaveFitButtonStatus('saved');
@@ -914,7 +919,7 @@
     clearTimeout(sheetSnapTimer);
     sheetSnapTimer = setTimeout(() => {
       cachedOverlayRect = null;
-      if (fitMode) renderStage();
+      if (fitMode && !isInteractingWithFit) renderStage();
     }, 310);
   }
 
@@ -2203,6 +2208,7 @@
 
     const selected = activeItems.find(i => i.id === selectedFitItemId);
     if (!selected) return;
+    const selectedId = selected.id;
 
     if (fitSubMode === 'erase' || fitSubMode === 'mask_under') {
       overlay.style.cursor = 'none';
@@ -2267,9 +2273,11 @@
         mirrorRing.classList.add('hidden');
       };
       overlay.onpointerdown = (e) => {
+        const liveItem = getItemById(selectedId);
+        if (!liveItem) return;
         cachedOverlayRect = overlay.getBoundingClientRect();
         updateCursor(e);
-        startEraseStroke(e, selected, updateCursor);
+        startEraseStroke(e, liveItem, updateCursor);
       };
       return;
     }
@@ -2351,17 +2359,22 @@
           box.appendChild(badge);
 
           const syncDom = () => {
-            syncMirroredPiece(selected.split_config, side);
-            if (sideBoxes.left) updateBoxElementStyle(sideBoxes.left, selected.split_config.left);
-            if (sideBoxes.right) updateBoxElementStyle(sideBoxes.right, selected.split_config.right);
+            const liveItem = getItemById(selectedId);
+            if (!liveItem || !liveItem.split_config) return;
+            syncMirroredPiece(liveItem.split_config, side);
+            if (sideBoxes.left) updateBoxElementStyle(sideBoxes.left, liveItem.split_config.left);
+            if (sideBoxes.right) updateBoxElementStyle(sideBoxes.right, liveItem.split_config.right);
           };
 
           box.addEventListener('pointerdown', (e) => {
             if (e.target.dataset.handle) return;
+            const liveItem = getItemById(selectedId);
+            const livePiece = liveItem && liveItem.split_config ? liveItem.split_config[side] : null;
+            if (!livePiece) return;
             const switched = activePairSide !== side;
             activePairSide = side;
             if (switched) renderFitPanel();
-            startBoxMove(e, piece, syncDom, switched);
+            startBoxMove(e, livePiece, syncDom, switched);
           });
 
           if (isActive) {
@@ -2372,7 +2385,12 @@
               el.style.left = hd.left;
               el.style.top = hd.top;
               el.style.cursor = hd.cursor;
-              el.addEventListener('pointerdown', (e) => startBoxResize(e, piece, hd.id, syncDom));
+              el.addEventListener('pointerdown', (e) => {
+                const liveItem = getItemById(selectedId);
+                const livePiece = liveItem && liveItem.split_config ? liveItem.split_config[side] : null;
+                if (!livePiece) return;
+                startBoxResize(e, livePiece, hd.id, syncDom);
+              });
               box.appendChild(el);
             });
           }
@@ -2387,11 +2405,16 @@
       updateBoxElementStyle(box, selected);
       overlayRefs = { type: 'box', box };
 
-      const syncBoxDom = () => updateBoxElementStyle(box, selected);
+      const syncBoxDom = () => {
+        const liveItem = getItemById(selectedId);
+        if (liveItem) updateBoxElementStyle(box, liveItem);
+      };
 
       box.addEventListener('pointerdown', (e) => {
         if (e.target.dataset.handle) return;
-        startBoxMove(e, selected, syncBoxDom, false);
+        const liveItem = getItemById(selectedId);
+        if (!liveItem) return;
+        startBoxMove(e, liveItem, syncBoxDom, false);
       });
 
       HANDLES.forEach(hd => {
@@ -2401,7 +2424,11 @@
         el.style.left = hd.left;
         el.style.top = hd.top;
         el.style.cursor = hd.cursor;
-        el.addEventListener('pointerdown', (e) => startBoxResize(e, selected, hd.id, syncBoxDom));
+        el.addEventListener('pointerdown', (e) => {
+          const liveItem = getItemById(selectedId);
+          if (!liveItem) return;
+          startBoxResize(e, liveItem, hd.id, syncBoxDom);
+        });
         box.appendChild(el);
       });
 
@@ -2477,7 +2504,12 @@
         pin.className = 'warp-pin';
         pin.style.left = `${sx}%`;
         pin.style.top = `${sy}%`;
-        pin.addEventListener('pointerdown', (e) => startPinDrag(e, selected, idx));
+        pin.addEventListener('pointerdown', (e) => {
+          const liveItem = getItemById(selectedId);
+          if (!liveItem) return;
+          liveItem.warp_points = ensureWarpGrid(liveItem);
+          startPinDrag(e, liveItem, idx);
+        });
         overlay.appendChild(pin);
         pins[idx] = pin;
       });
@@ -2486,9 +2518,21 @@
     }
   }
 
+  function resetActiveDrag() {
+    if (!activeDragCleanup) return;
+    const prev = activeDragCleanup;
+    activeDragCleanup = null;
+    try {
+      prev();
+    } finally {
+      isDraggingWarp = false;
+      isInteractingWithFit = false;
+    }
+  }
+
   function startEraseStroke(e, item, updateCursor) {
     if (e.isPrimary === false) return;
-    if (activeDragCleanup) activeDragCleanup();
+    resetActiveDrag();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
@@ -2550,21 +2594,24 @@
 
     let cleaned = false;
     const cleanup = (ev) => {
-      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
       if (cleaned) return;
       cleaned = true;
-      if (activeDragCleanup === cleanup) activeDragCleanup = null;
-      isInteractingWithFit = false;
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (compositeRafId) {
-        cancelAnimationFrame(compositeRafId);
-        compositeRafId = 0;
-        compositeMaskUnderLayers(clothingCtx, item, above);
+      try {
+        if (compositeRafId) {
+          cancelAnimationFrame(compositeRafId);
+          compositeRafId = 0;
+          compositeMaskUnderLayers(clothingCtx, item, above);
+        }
+        markFitDirty(item.id, { delayMs: 300 });
+      } finally {
+        if (activeDragCleanup === cleanup) activeDragCleanup = null;
+        isInteractingWithFit = false;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
       }
-      markFitDirty(item.id, { delayMs: 300 });
     };
 
     activeDragCleanup = cleanup;
@@ -2576,7 +2623,7 @@
 
   function startBoxMove(e, target, onAfterUpdate, rebuildOverlayOnEnd) {
     if (e.isPrimary === false) return;
-    if (activeDragCleanup) activeDragCleanup();
+    resetActiveDrag();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
@@ -2605,17 +2652,20 @@
     };
     let cleaned = false;
     const cleanup = (ev) => {
-      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
       if (cleaned) return;
       cleaned = true;
-      if (activeDragCleanup === cleanup) activeDragCleanup = null;
-      isInteractingWithFit = false;
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (rebuildOverlayOnEnd) scheduleStageRender({ overlay: true });
-      if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
+      try {
+        if (rebuildOverlayOnEnd) scheduleStageRender({ overlay: true });
+        if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
+      } finally {
+        if (activeDragCleanup === cleanup) activeDragCleanup = null;
+        isInteractingWithFit = false;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+      }
     };
     activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
@@ -2626,7 +2676,7 @@
 
   function startBoxResize(e, target, handle, onAfterUpdate) {
     if (e.isPrimary === false) return;
-    if (activeDragCleanup) activeDragCleanup();
+    resetActiveDrag();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
@@ -2678,16 +2728,19 @@
     };
     let cleaned = false;
     const cleanup = (ev) => {
-      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
       if (cleaned) return;
       cleaned = true;
-      if (activeDragCleanup === cleanup) activeDragCleanup = null;
-      isInteractingWithFit = false;
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
+      try {
+        if (moved && itemId) markFitDirty(itemId, { delayMs: 250 });
+      } finally {
+        if (activeDragCleanup === cleanup) activeDragCleanup = null;
+        isInteractingWithFit = false;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+      }
     };
     activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
@@ -2698,11 +2751,12 @@
 
   function startPinDrag(e, item, pinIdx) {
     if (e.isPrimary === false) return;
-    if (activeDragCleanup) activeDragCleanup();
+    resetActiveDrag();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
     if (!rect || rect.width < 2 || rect.height < 2) return;
+    if (!Array.isArray(item.warp_points) || !item.warp_points[pinIdx]) return;
     const itemW = Number(item.width);
     const itemH = resolveBoxHeight(item);
     if (!Number.isFinite(itemW) || !Number.isFinite(itemH) || itemW <= 0 || itemH <= 0) return;
@@ -2716,7 +2770,7 @@
     const c = pinIdx % CTRL_SIZE;
     const mirrorC = (CTRL_SIZE - 1) - c;
     const mirrorIdx = r * CTRL_SIZE + mirrorC;
-    const origMirrorPt = mirrorIdx !== pinIdx ? { ...item.warp_points[mirrorIdx] } : null;
+    const origMirrorPt = (mirrorIdx !== pinIdx && item.warp_points[mirrorIdx]) ? { ...item.warp_points[mirrorIdx] } : null;
 
     const rot = item.rotation || 0;
     let moved = false;
@@ -2751,19 +2805,23 @@
     };
     let cleaned = false;
     const cleanup = (ev) => {
-      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
       if (cleaned) return;
       cleaned = true;
-      if (activeDragCleanup === cleanup) activeDragCleanup = null;
-      isDraggingWarp = false;
-      isInteractingWithFit = false;
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      window.removeEventListener('blur', cleanup);
-      // Re-render once at full mesh resolution when drag completes
-      scheduleStageRender({ clothing: true });
-      if (moved) markFitDirty(item.id, { delayMs: 250 });
+      try {
+        // Re-render once at full mesh resolution when drag completes
+        isDraggingWarp = false;
+        scheduleStageRender({ clothing: true });
+        if (moved) markFitDirty(item.id, { delayMs: 250 });
+      } finally {
+        if (activeDragCleanup === cleanup) activeDragCleanup = null;
+        isDraggingWarp = false;
+        isInteractingWithFit = false;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+      }
     };
     activeDragCleanup = cleanup;
     window.addEventListener('pointermove', onMove);
@@ -3565,8 +3623,9 @@
   function toggleFitMode() {
     const turningOff = fitMode;
     fitMode = !fitMode;
-    if (turningOff && dirtyFitItemIds.size) {
-      flushDirtyFitSaves();
+    if (turningOff) {
+      resetActiveDrag();
+      if (dirtyFitItemIds.size) flushDirtyFitSaves();
     }
     if (fitMode) {
       fitBodyOpen = true;
