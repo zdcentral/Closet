@@ -806,3 +806,13 @@ body {
 input[type="range"] {
   accent-color: var(--accent);
 }
+
+.style-pill-strip {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.style-pill-strip::-webkit-scrollbar {
+  display: none;
+}
+

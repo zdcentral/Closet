@@ -126,11 +126,20 @@
 
   const CLOTHING_SLOTS = [
     { id: 'outerwear', label: 'Outerwear', cycleLabel: 'Jacket',     categories: ['outerwear'] },
-    { id: 'overshirt', label: 'Overshirt', cycleLabel: 'Overshirt',  categories: ['top', 'outerwear'] },
+    { id: 'overshirt', label: 'Overshirt', cycleLabel: 'Overshirt',  categories: ['overshirt'] },
     { id: 'top',       label: 'Top',       cycleLabel: 'Undershirt', categories: ['top'] },
     { id: 'bottom',    label: 'Bottom',    cycleLabel: 'Bottom',     categories: ['bottom'] },
     { id: 'shoes',     label: 'Shoes',     cycleLabel: 'Shoes',      categories: ['shoes'] }
   ];
+
+  const EXTRA_CATEGORY_OPTIONS = [
+    { id: 'top',       label: 'Undershirt' },
+    { id: 'overshirt', label: 'Overshirt' },
+    { id: 'outerwear', label: 'Jacket' },
+    { id: 'bottom',    label: 'Bottom' },
+    { id: 'dress',     label: 'Dress' }
+  ];
+  const CLOTHING_CATEGORY_SET = new Set(EXTRA_CATEGORY_OPTIONS.map(o => o.id));
 
   const SLOT_ORDER_WEIGHT = { shoes: 0, bottom: 1, top: 2, overshirt: 3, outerwear: 4 };
 
@@ -175,7 +184,10 @@
   let state = { avatar: null, avatars: emptyAvatars(), theme: currentTheme, hidden_outfit_tags: [], items: [], outfits: [] };
   const itemsById = new Map();
   let equipped = emptyEquipped();
+  const activeVariants = new Map(); // itemId -> variantId (absent/null = Default)
   let modalOutfitSlots = emptyEquipped();
+  let modalOutfitVariantMap = {};
+  let modalExtraCategories = new Set();
   let activeTab = 'outfits';     // 'outfits' | 'style' | 'closet'
   let activeOutfitTagFilter = '';
   let activeEquippedOutfitId = null;
@@ -260,13 +272,114 @@
     return id ? itemsById.get(id) || null : null;
   }
 
+  function getItemVariants(item) {
+    return (item && Array.isArray(item.variants)) ? item.variants : [];
+  }
+
+  function getActiveVariant(item) {
+    if (!item) return null;
+    const vId = activeVariants.get(item.id);
+    if (!vId) return null;
+    const found = getItemVariants(item).find(v => v.id === vId) || null;
+    if (!found) activeVariants.delete(item.id);
+    return found;
+  }
+
+  function getActiveFitTarget(item) {
+    if (!item) return null;
+    return getActiveVariant(item) || item;
+  }
+
+  function getEffectiveItem(item) {
+    if (!item) return null;
+    const v = getActiveVariant(item);
+    if (!v) return item;
+    return {
+      ...item,
+      image_path: v.image_path || item.image_path,
+      thumb_path: v.thumb_path || v.image_path || item.thumb_path || item.image_path,
+      offset_x: v.offset_x,
+      offset_y: v.offset_y,
+      width: v.width,
+      height: v.height,
+      rotation: v.rotation,
+      z_index: v.z_index,
+      warp_points: v.warp_points,
+      avatar_mask: v.avatar_mask,
+      layer_mask: v.layer_mask,
+      split_config: v.split_config,
+      active_variant_id: v.id,
+      active_variant_label: v.label
+    };
+  }
+
   function getThumbUrl(item) {
     return safeUploadUrl(item.thumb_path || item.image_path);
+  }
+
+  function getVariantThumbUrl(item, variantId = null) {
+    if (!item) return '';
+    if (variantId) {
+      const v = getItemVariants(item).find(vr => vr.id === Number(variantId));
+      if (v && (v.thumb_path || v.image_path)) {
+        return safeUploadUrl(v.thumb_path || v.image_path);
+      }
+    }
+    return getThumbUrl(item);
+  }
+
+  function pruneActiveVariants() {
+    for (const [itemId, variantId] of activeVariants.entries()) {
+      const item = getItemById(itemId);
+      if (!item || !getItemVariants(item).some(v => v.id === variantId)) {
+        activeVariants.delete(itemId);
+      }
+    }
+  }
+
+  function getActiveVariantMapForItems(itemIds) {
+    const map = {};
+    for (const id of itemIds || []) {
+      const item = getItemById(id);
+      const v = item ? getActiveVariant(item) : null;
+      if (v) map[String(item.id)] = v.id;
+    }
+    return map;
+  }
+
+  function filterVariantMapForItems(rawMap, itemIds) {
+    const allowed = new Set((itemIds || []).map(Number));
+    const out = {};
+    if (!rawMap || typeof rawMap !== 'object') return out;
+    for (const [k, v] of Object.entries(rawMap)) {
+      const itemId = Number(k);
+      const varId = Number(v);
+      if (!allowed.has(itemId) || !Number.isInteger(varId) || varId <= 0) continue;
+      const item = getItemById(itemId);
+      if (item && getItemVariants(item).some(vr => vr.id === varId)) {
+        out[String(itemId)] = varId;
+      }
+    }
+    return out;
+  }
+
+  function applyOutfitVariantMap(variantMap) {
+    activeVariants.clear();
+    if (!variantMap || typeof variantMap !== 'object') return;
+    for (const [k, v] of Object.entries(variantMap)) {
+      const itemId = Number(k);
+      const varId = Number(v);
+      const item = getItemById(itemId);
+      if (item && getItemVariants(item).some(vr => vr.id === varId)) {
+        activeVariants.set(itemId, varId);
+      }
+    }
   }
 
   function evictItemCaches(item) {
     if (!item) return;
     warpedCache.delete(item.id);
+    activeVariants.delete(item.id);
     if (item.image_path) {
       imageCache.delete(item.image_path);
       failedImageUrls.delete(item.image_path);
@@ -274,6 +387,16 @@
     if (item.thumb_path) {
       imageCache.delete(item.thumb_path);
       failedImageUrls.delete(item.thumb_path);
+    }
+    for (const v of getItemVariants(item)) {
+      if (v.image_path) {
+        imageCache.delete(v.image_path);
+        failedImageUrls.delete(v.image_path);
+      }
+      if (v.thumb_path) {
+        imageCache.delete(v.thumb_path);
+        failedImageUrls.delete(v.thumb_path);
+      }
     }
   }
 
@@ -379,14 +502,34 @@
     return getEquippedSlotForItem(id) !== null;
   }
 
+  function getItemCategories(item) {
+    if (!item || !item.category) return [];
+    const cats = [item.category];
+    if (Array.isArray(item.extra_categories)) {
+      for (const c of item.extra_categories) {
+        if (c && !cats.includes(c)) cats.push(c);
+      }
+    }
+    return cats;
+  }
+
   function canItemMaskUnder(item) {
     if (!item) return false;
     const slot = getEquippedSlotForItem(item.id);
     if (slot) return slot === 'outerwear' || slot === 'overshirt';
-    return item.category === 'outerwear';
+    return item.category === 'outerwear' || item.category === 'overshirt';
   }
 
-  const DIRECT_EQUIP_SLOTS = new Set(['outerwear', 'top', 'bottom', 'shoes']);
+  const DIRECT_EQUIP_SLOTS = new Set(['outerwear', 'overshirt', 'top', 'bottom', 'shoes']);
+
+  function clearItemFromOtherClothingSlots(targetSlotId, itemId) {
+    if (!itemId) return;
+    for (const slot of CLOTHING_SLOTS) {
+      if (slot.id !== targetSlotId && equipped[slot.id] === itemId) {
+        equipped[slot.id] = null;
+      }
+    }
+  }
 
   function equipItemForTryOn(item) {
     if (!item) return;
@@ -401,9 +544,14 @@
       }
       return;
     }
-    if (!DIRECT_EQUIP_SLOTS.has(item.category)) return;
-    equipped[item.category] = item.id;
-    if (equipped.overshirt === item.id) equipped.overshirt = null;
+    let targetSlot = DIRECT_EQUIP_SLOTS.has(item.category) ? item.category : null;
+    if (!targetSlot) {
+      const cats = getItemCategories(item);
+      targetSlot = cats.find(c => DIRECT_EQUIP_SLOTS.has(c)) || (item.category === 'dress' ? 'top' : null);
+    }
+    if (!targetSlot) return;
+    clearItemFromOtherClothingSlots(targetSlot, item.id);
+    equipped[targetSlot] = item.id;
   }
 
   function removeItemFromEquipped(id) {
@@ -419,8 +567,7 @@
   function isItemCompatibleWithSlot(item, slotId) {
     if (!item) return false;
     if (slotId === 'accessory') return item.category === 'accessory';
-    const def = CLOTHING_SLOTS.find(s => s.id === slotId);
-    return Boolean(def && def.categories.includes(item.category));
+    return getItemCategories(item).includes(slotId);
   }
 
   function reconcileEquippedCategory(item) {
@@ -432,18 +579,22 @@
       equipItemForTryOn(item);
     }
     if (selectedFitItemId === item.id) {
+      const eff = getEffectiveItem(item);
       if (fitSubMode === 'mask_under' && !canItemMaskUnder(item)) fitSubMode = 'box';
-      if (fitSubMode === 'warp' && item.split_config) fitSubMode = 'box';
+      if (fitSubMode === 'warp' && eff.split_config) fitSubMode = 'box';
     }
   }
 
   function pruneEquippedMissingItems() {
+    const seenClothing = new Set();
     for (const slot of CLOTHING_SLOTS) {
       const id = equipped[slot.id];
       if (!id) continue;
       const item = getItemById(id);
-      if (!item || !slot.categories.includes(item.category)) {
+      if (!item || !isItemCompatibleWithSlot(item, slot.id) || seenClothing.has(id)) {
         equipped[slot.id] = null;
+      } else {
+        seenClothing.add(id);
       }
     }
     const validAcc = [];
@@ -462,7 +613,12 @@
 
   function normalizeSlotsObject(rawSlots, fallbackItemIds = []) {
     if (rawSlots && typeof rawSlots === 'object') {
-      const validId = (id) => (id && getItemById(id) ? id : null);
+      const seenClothing = new Set();
+      const validId = (id) => {
+        if (!id || seenClothing.has(id) || !getItemById(id)) return null;
+        seenClothing.add(id);
+        return id;
+      };
       const rawAcc = Array.isArray(rawSlots.accessory_ids)
         ? rawSlots.accessory_ids
         : (rawSlots.accessory_id ? [rawSlots.accessory_id] : []);
@@ -470,12 +626,17 @@
       for (const id of rawAcc) {
         if (id && getItemById(id) && !acc.includes(id)) acc.push(id);
       }
+      const top = validId(rawSlots.top);
+      const outerwear = validId(rawSlots.outerwear);
+      const overshirt = validId(rawSlots.overshirt);
+      const bottom = validId(rawSlots.bottom);
+      const shoes = validId(rawSlots.shoes);
       return {
-        outerwear: validId(rawSlots.outerwear),
-        overshirt: validId(rawSlots.overshirt),
-        top: validId(rawSlots.top),
-        bottom: validId(rawSlots.bottom),
-        shoes: validId(rawSlots.shoes),
+        outerwear,
+        overshirt,
+        top,
+        bottom,
+        shoes,
         accessories: acc.length ? acc : [null]
       };
     }
@@ -487,7 +648,12 @@
       if (!item) continue;
       if (item.category === 'shoes' && !res.shoes) res.shoes = id;
       else if (item.category === 'bottom' && !res.bottom) res.bottom = id;
-      else if (item.category === 'top') {
+      else if (item.category === 'overshirt') {
+        if (!res.overshirt) res.overshirt = id;
+        else if (!res.top && res.overshirt !== id) res.top = id;
+      } else if (item.category === 'dress') {
+        if (!res.top) res.top = id;
+      } else if (item.category === 'top') {
         if (!res.top) res.top = id;
         else if (!res.overshirt && res.top !== id) res.overshirt = id;
       } else if (item.category === 'outerwear') {
@@ -509,15 +675,21 @@
     for (const id of slotObj.accessories || []) {
       if (id && !accessories.includes(id)) accessories.push(id);
     }
-    const top = slotObj.top || null;
-    const outerwear = (slotObj.outerwear && slotObj.outerwear !== top) ? slotObj.outerwear : null;
-    const overshirt = (slotObj.overshirt && slotObj.overshirt !== top && slotObj.overshirt !== outerwear)
-      ? slotObj.overshirt
-      : null;
+    const seenClothing = new Set();
+    const claim = (id) => {
+      if (!id || seenClothing.has(id)) return null;
+      seenClothing.add(id);
+      return id;
+    };
+    const top = claim(slotObj.top);
+    const outerwear = claim(slotObj.outerwear);
+    const overshirt = claim(slotObj.overshirt);
+    const bottom = claim(slotObj.bottom);
+    const shoes = claim(slotObj.shoes);
 
     const slots = {
-      shoes: slotObj.shoes || null,
-      bottom: slotObj.bottom || null,
+      shoes,
+      bottom,
       top,
       overshirt,
       outerwear,
@@ -546,14 +718,15 @@
     return typeof val === 'number' && Number.isFinite(val) && val >= min && val <= max;
   }
 
-  function buildValidatedTransformPayload(item) {
-    if (!item || !item.id) return null;
-    const offset_x = Number(item.offset_x);
-    const offset_y = Number(item.offset_y);
-    const width = Number(item.width);
-    const height = (item.height !== null && item.height !== undefined) ? Number(item.height) : null;
-    const rotation = Number(item.rotation || 0);
-    const z_index = Number(item.z_index);
+  function buildValidatedTransformPayload(item, target = null) {
+    const src = target || item;
+    if (!item || !item.id || !src) return null;
+    const offset_x = Number(src.offset_x);
+    const offset_y = Number(src.offset_y);
+    const width = Number(src.width);
+    const height = (src.height !== null && src.height !== undefined) ? Number(src.height) : null;
+    const rotation = Number(src.rotation || 0);
+    const z_index = Number(src.z_index);
 
     if (
       !isFiniteNumInRange(offset_x, -200, 300) ||
@@ -567,23 +740,23 @@
     }
 
     let warp_points = null;
-    if (item.warp_points !== null && item.warp_points !== undefined) {
-      if (!Array.isArray(item.warp_points) || item.warp_points.length < 4 || item.warp_points.length > 100) {
+    if (src.warp_points !== null && src.warp_points !== undefined) {
+      if (!Array.isArray(src.warp_points) || src.warp_points.length < 4 || src.warp_points.length > 100) {
         return null;
       }
-      const side = Math.round(Math.sqrt(item.warp_points.length));
-      if (side * side !== item.warp_points.length || side < 2) return null;
-      for (const pt of item.warp_points) {
+      const side = Math.round(Math.sqrt(src.warp_points.length));
+      if (side * side !== src.warp_points.length || side < 2) return null;
+      for (const pt of src.warp_points) {
         if (!pt || !isFiniteNumInRange(Number(pt.x), -5, 5) || !isFiniteNumInRange(Number(pt.y), -5, 5)) {
           return null;
         }
       }
-      warp_points = item.warp_points;
+      warp_points = src.warp_points;
     }
 
     let split_config = null;
-    if (supportsPairMode(item) && item.split_config) {
-      const cfg = item.split_config;
+    if (supportsPairMode(item) && src.split_config) {
+      const cfg = src.split_config;
       const validPiece = (p) => (
         p &&
         isFiniteNumInRange(Number(p.offset_x), -200, 300) &&
@@ -611,8 +784,8 @@
       rotation,
       z_index,
       warp_points,
-      avatar_mask: Array.isArray(item.avatar_mask) ? item.avatar_mask : [],
-      layer_mask: Array.isArray(item.layer_mask) ? item.layer_mask : [],
+      avatar_mask: Array.isArray(src.avatar_mask) ? src.avatar_mask : [],
+      layer_mask: Array.isArray(src.layer_mask) ? src.layer_mask : [],
       split_config
     };
   }
@@ -650,22 +823,29 @@
       return true;
     }
 
-    const payload = buildValidatedTransformPayload(item);
+    const activeVar = getActiveVariant(item);
+    const targetVariantId = activeVar ? activeVar.id : null;
+    const target = activeVar || item;
+
+    const payload = buildValidatedTransformPayload(item, target);
     if (!payload) {
       console.warn('Refused to persist invalid transform payload for item', itemId);
       dirtyFitItemIds.delete(itemId);
       return false;
     }
 
-    const seq = (fitSaveSeq.get(itemId) || 0) + 1;
-    fitSaveSeq.set(itemId, seq);
+    const seqKey = `${itemId}:${targetVariantId || 'default'}`;
+    const seq = (fitSaveSeq.get(seqKey) || 0) + 1;
+    fitSaveSeq.set(seqKey, seq);
     dirtyFitItemIds.delete(itemId);
     inFlightFitSaves.add(itemId);
     if (showFeedback && itemId === selectedFitItemId) {
       updateSaveFitButtonStatus('saving');
     }
 
-    const url = `/api/items/${encodeURIComponent(itemId)}/transform`;
+    const url = targetVariantId
+      ? `/api/items/${encodeURIComponent(itemId)}/variants/${encodeURIComponent(targetVariantId)}/transform`
+      : `/api/items/${encodeURIComponent(itemId)}/transform`;
     const bodyStr = JSON.stringify(payload);
 
     if (keepalive) {
@@ -700,13 +880,19 @@
         body: bodyStr
       });
       // Only merge server response if no newer local edits or active drag occurred while in flight
-      if (fitSaveSeq.get(itemId) === seq && !dirtyFitItemIds.has(itemId) && !isInteractingWithFit) {
-        const existing = getItemById(updated.id);
+      const stillSameVariant = (activeVariants.get(itemId) || null) === targetVariantId;
+      const canMerge = fitSaveSeq.get(seqKey) === seq && !(stillSameVariant && (dirtyFitItemIds.has(itemId) || isInteractingWithFit));
+      if (canMerge) {
+        const existing = getItemById(itemId);
         if (existing) {
-          Object.assign(existing, updated);
-        } else {
-          state.items = state.items.map(i => i.id === updated.id ? updated : i);
-          rebuildItemIndex();
+          if (targetVariantId) {
+            const existingVar = getItemVariants(existing).find(v => v.id === targetVariantId);
+            if (existingVar) Object.assign(existingVar, updated);
+          } else {
+            const prevVariants = existing.variants;
+            Object.assign(existing, updated);
+            if (!Array.isArray(existing.variants)) existing.variants = prevVariants || [];
+          }
         }
       }
       if (showFeedback && itemId === selectedFitItemId && !dirtyFitItemIds.has(itemId)) {
@@ -753,8 +939,39 @@
     selectedFitItemId = id;
     const item = getItemById(id);
     if (!item) return;
+    const eff = getEffectiveItem(item);
     if (fitSubMode === 'mask_under' && !canItemMaskUnder(item)) fitSubMode = 'box';
-    if (fitSubMode === 'warp' && item.split_config) fitSubMode = 'box';
+    if (fitSubMode === 'warp' && eff.split_config) fitSubMode = 'box';
+  }
+
+  async function selectItemVariant(itemId, variantId) {
+    const item = getItemById(itemId);
+    if (!item) return;
+    const nextId = variantId ? Number(variantId) : null;
+    const currentId = activeVariants.get(itemId) || null;
+    if (currentId === nextId) return;
+
+    resetActiveDrag();
+    if (dirtyFitItemIds.has(itemId)) {
+      await flushDirtyFitSaves({ onlyItemId: itemId });
+    }
+
+    if (nextId && getItemVariants(item).some(v => v.id === nextId)) {
+      activeVariants.set(itemId, nextId);
+    } else {
+      activeVariants.delete(itemId);
+    }
+
+    warpedCache.delete(itemId);
+    if (selectedFitItemId === itemId) {
+      const eff = getEffectiveItem(item);
+      if (fitSubMode === 'warp' && eff.split_config) fitSubMode = 'box';
+    }
+    activeEquippedOutfitId = null;
+    syncActiveOutfitHighlight();
+    renderStage();
+    if (activeTab === 'style') renderSlotControls();
+    if (fitMode) renderFitPanel();
   }
 
   function closeWeatherPopover() {
@@ -1490,6 +1707,10 @@
       const it = state.items[i];
       if (it.image_path) activeUrls.add(it.image_path);
       if (it.thumb_path) activeUrls.add(it.thumb_path);
+      for (const v of getItemVariants(it)) {
+        if (v.image_path) activeUrls.add(v.image_path);
+        if (v.thumb_path) activeUrls.add(v.thumb_path);
+      }
     }
     for (const url of imageCache.keys()) {
       if (!activeUrls.has(url)) imageCache.delete(url);
@@ -1534,6 +1755,7 @@
       }
       preloadAvatarImages();
       rebuildItemIndex();
+      pruneActiveVariants();
       pruneEquippedMissingItems();
       pruneUnusedCaches();
       updateTabVisibility(activeTab);
@@ -1551,23 +1773,13 @@
     $('styleFilterActiveDot').classList.toggle('hidden', !hasAny);
 
     return state.items.filter(item => {
-      if (!categories.includes(item.category)) return false;
+      const itemCats = getItemCategories(item);
+      if (!categories.some(c => itemCats.includes(c))) return false;
       if (excludeIds && excludeIds.has(item.id)) return false;
       if (season && !item.seasons.includes(season)) return false;
       if (warmth && String(item.warmth) !== warmth) return false;
       return true;
     });
-  }
-
-  function getSlotExcludeIds(slotId) {
-    const exclude = new Set();
-    if (slotId === 'overshirt') {
-      if (equipped.top) exclude.add(equipped.top);
-      if (equipped.outerwear) exclude.add(equipped.outerwear);
-    } else if (slotId === 'top' || slotId === 'outerwear') {
-      if (equipped.overshirt) exclude.add(equipped.overshirt);
-    }
-    return exclude;
   }
 
   function getAccessoryExcludeIds(slotIdx) {
@@ -1583,16 +1795,15 @@
   function cycleSlot(slotId, dir) {
     const slotDef = CLOTHING_SLOTS.find(s => s.id === slotId);
     if (!slotDef) return;
-    const pool = getFilteredItemsByCategories(slotDef.categories, getSlotExcludeIds(slotId));
+    const pool = getFilteredItemsByCategories([slotDef.id]);
     if (!pool.length) return;
     const currentId = equipped[slotId];
     const idx = pool.findIndex(i => i.id === currentId);
-    if (idx === -1) {
-      equipped[slotId] = dir > 0 ? pool[0].id : pool[pool.length - 1].id;
-    } else {
-      const nextIdx = (idx + dir + pool.length) % pool.length;
-      equipped[slotId] = pool[nextIdx].id;
-    }
+    const nextItemId = idx === -1
+      ? (dir > 0 ? pool[0].id : pool[pool.length - 1].id)
+      : pool[(idx + dir + pool.length) % pool.length].id;
+    clearItemFromOtherClothingSlots(slotId, nextItemId);
+    equipped[slotId] = nextItemId;
     activeEquippedOutfitId = null;
     syncActiveOutfitHighlight();
     if (fitMode) setSelectedFitItem(equipped[slotId]);
@@ -1672,6 +1883,33 @@
     }
   }
 
+  function buildStylePillStrip(item) {
+    const strip = document.createElement('div');
+    strip.className = 'style-pill-strip flex items-center gap-1 overflow-x-auto';
+    const activeVar = getActiveVariant(item);
+    const activeVarId = activeVar ? activeVar.id : null;
+
+    const options = [{ id: null, label: 'Default' }, ...getItemVariants(item).map(v => ({ id: v.id, label: v.label }))];
+    options.forEach(opt => {
+      const isActive = opt.id === activeVarId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.styleVariantId = opt.id === null ? 'default' : String(opt.id);
+      btn.className = `style-variant-pill shrink-0 text-[11px] font-medium px-2.5 py-0.5 rounded-full border transition ${
+        isActive
+          ? 'bg-berry text-onAccent border-berry shadow-sm'
+          : 'bg-ivory text-espresso border-sand hover:border-berryEdge'
+      }`;
+      btn.textContent = opt.label;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        selectItemVariant(item.id, opt.id);
+      };
+      strip.appendChild(btn);
+    });
+    return strip;
+  }
+
   function renderSlotControls() {
     const container = $('slotControls');
     const frag = document.createDocumentFragment();
@@ -1679,14 +1917,16 @@
     // 1. Core clothing slots (including Overshirt mid-layer between Jacket and Undershirt)
     CLOTHING_SLOTS.forEach(slot => {
       const displayLabel = slot.cycleLabel || slot.label;
-      const pool = getFilteredItemsByCategories(slot.categories, getSlotExcludeIds(slot.id));
+      const pool = getFilteredItemsByCategories([slot.id]);
       const currentItem = getItemById(equipped[slot.id]);
+      const hasVariants = Boolean(currentItem && getItemVariants(currentItem).length > 0);
+      const effItem = currentItem ? getEffectiveItem(currentItem) : null;
       const row = document.createElement('div');
-      row.className = `flex items-center justify-between rounded-xl px-3.5 py-2.5 gap-3 border transition ${
+      row.className = `rounded-xl px-3.5 py-2.5 border transition ${
         currentItem ? 'bg-berrySoft/35 border-berryEdge' : 'bg-cream border-sand'
-      }`;
-      const thumbSrc = currentItem ? getThumbUrl(currentItem) : '';
-      row.innerHTML = `
+      } ${hasVariants ? 'space-y-2' : 'flex items-center justify-between gap-3'}`;
+      const thumbSrc = effItem ? getThumbUrl(effItem) : '';
+      const mainRowHtml = `
         <div class="flex items-center gap-3 min-w-0 flex-1">
           <div class="w-10 h-10 rounded-lg ${currentItem && thumbSrc ? 'bg-avatarBg border border-sand' : 'bg-avatarBg/60 border border-dashed border-sand/80'} flex items-center justify-center shrink-0 overflow-hidden p-1">
             ${currentItem && thumbSrc
@@ -1704,6 +1944,15 @@
           <button type="button" data-slot="${escapeHtml(slot.id)}" aria-label="Remove ${escapeHtml(displayLabel)}" class="clear-slot-btn slot-step-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-8 h-8 rounded-full text-sm transition" title="Remove"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
+      if (hasVariants) {
+        row.innerHTML = `<div class="flex items-center justify-between gap-3">${mainRowHtml}</div>`;
+        const styleWrap = document.createElement('div');
+        styleWrap.className = 'pt-1.5 border-t border-sand/60';
+        styleWrap.appendChild(buildStylePillStrip(currentItem));
+        row.appendChild(styleWrap);
+      } else {
+        row.innerHTML = mainRowHtml;
+      }
       frag.appendChild(row);
     });
 
@@ -1714,19 +1963,21 @@
     equipped.accessories.forEach((accId, idx) => {
       const pool = getFilteredItemsByCategories(['accessory'], getAccessoryExcludeIds(idx));
       const currentItem = getItemById(accId);
+      const hasVariants = Boolean(currentItem && getItemVariants(currentItem).length > 0);
+      const effItem = currentItem ? getEffectiveItem(currentItem) : null;
       const label = accCount > 1 ? `Accessory ${idx + 1}` : 'Accessory';
-      const thumbSrc = currentItem ? getThumbUrl(currentItem) : '';
+      const thumbSrc = effItem ? getThumbUrl(effItem) : '';
       const row = document.createElement('div');
-      row.className = `flex items-center justify-between rounded-xl px-3.5 py-2.5 gap-2 border transition ${
+      row.className = `rounded-xl px-3.5 py-2.5 border transition ${
         currentItem ? 'bg-berrySoft/35 border-berryEdge' : 'bg-cream border-sand'
-      }`;
+      } ${hasVariants ? 'space-y-2' : 'flex items-center justify-between gap-2'}`;
       const reorderBtns = accCount > 1 ? `
         <div class="flex flex-col gap-0.5 mr-0.5">
           <button type="button" data-acc-idx="${idx}" data-move="-1" class="move-acc-btn slot-step-btn text-[10px] text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === 0 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === 0 ? 'disabled' : ''} title="Move behind"><span class="ui-icon" aria-hidden="true">\u2191</span></button>
           <button type="button" data-acc-idx="${idx}" data-move="1" class="move-acc-btn slot-step-btn text-[10px] text-taupe hover:text-berry px-1 py-0.5 rounded ${idx === accCount - 1 ? 'opacity-30 cursor-not-allowed' : ''}" ${idx === accCount - 1 ? 'disabled' : ''} title="Move in front"><span class="ui-icon" aria-hidden="true">\u2193</span></button>
         </div>
       ` : '';
-      row.innerHTML = `
+      const mainRowHtml = `
         <div class="flex items-center gap-3 min-w-0 flex-1">
           <div class="w-10 h-10 rounded-lg ${currentItem && thumbSrc ? 'bg-avatarBg border border-sand' : 'bg-avatarBg/60 border border-dashed border-sand/80'} flex items-center justify-center shrink-0 overflow-hidden p-1">
             ${currentItem && thumbSrc
@@ -1745,6 +1996,15 @@
           <button type="button" data-acc-idx="${idx}" aria-label="${accCount > 1 ? 'Remove slot' : 'Clear'}" class="remove-acc-btn slot-step-btn bg-transparent hover:bg-berrySoft text-taupe hover:text-berry w-8 h-8 rounded-full text-sm transition" title="${accCount > 1 ? 'Remove slot' : 'Clear'}"><span class="ui-icon" aria-hidden="true">\u00D7</span></button>
         </div>
       `;
+      if (hasVariants) {
+        row.innerHTML = `<div class="flex items-center justify-between gap-2">${mainRowHtml}</div>`;
+        const styleWrap = document.createElement('div');
+        styleWrap.className = 'pt-1.5 border-t border-sand/60';
+        styleWrap.appendChild(buildStylePillStrip(currentItem));
+        row.appendChild(styleWrap);
+      } else {
+        row.innerHTML = mainRowHtml;
+      }
       frag.appendChild(row);
     });
 
@@ -1895,7 +2155,8 @@
       ptsHash += `${ctrlPts[i].x},${ctrlPts[i].y};`;
     }
     const splitFlag = (supportsPairMode(item) && item.split_config) ? 1 : 0;
-    return `${item.image_path}|${img.naturalWidth}x${img.naturalHeight}|${canvasW}x${canvasH}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${divs}|${splitFlag}|${ptsHash}`;
+    const varKey = item.active_variant_id || 'default';
+    return `${varKey}|${item.image_path}|${img.naturalWidth}x${img.naturalHeight}|${canvasW}x${canvasH}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${divs}|${splitFlag}|${ptsHash}`;
   }
 
   function drawWarpedItem(ctx, item, img, canvasW, canvasH) {
@@ -1996,14 +2257,33 @@
     ctx.drawImage(cached.canvas, 0, 0);
   }
 
-  const DEFAULT_CATEGORY_Z = { shoes: 10, bottom: 20, top: 30, outerwear: 40, accessory: 50 };
+  const DEFAULT_CATEGORY_Z = {
+    shoes: 10,
+    bottom: 20,
+    dress: 25,
+    top: 30,
+    overshirt: 35,
+    outerwear: 40,
+    accessory: 50
+  };
 
-  function resolveItemZ(item, fallbackZ) {
+  function resolveItemZ(item, fallbackZ = null, equippedSlot = null) {
+    const primaryDefaultZ = DEFAULT_CATEGORY_Z[item?.category] ?? 20;
+    const slotDefaultZ = (equippedSlot && DEFAULT_CATEGORY_Z[equippedSlot] !== undefined)
+      ? DEFAULT_CATEGORY_Z[equippedSlot]
+      : null;
     const raw = item && item.z_index;
-    if (raw !== null && raw !== undefined && Number.isFinite(Number(raw)) && Number(raw) > 0) {
-      return Number(raw);
+    const hasValidRaw = raw !== null && raw !== undefined && Number.isFinite(Number(raw)) && Number(raw) > 0;
+    const rawNum = hasValidRaw ? Number(raw) : null;
+
+    // When worn in a secondary slot with default/uncustomized Z-index, adopt the equipped slot's default Z
+    if (equippedSlot && equippedSlot !== item?.category && slotDefaultZ !== null) {
+      if (rawNum === null || rawNum === primaryDefaultZ) {
+        return slotDefaultZ;
+      }
     }
-    return fallbackZ ?? DEFAULT_CATEGORY_Z[item?.category] ?? 20;
+    if (rawNum !== null) return rawNum;
+    return fallbackZ ?? slotDefaultZ ?? primaryDefaultZ;
   }
 
   function getEquippedItemsSorted() {
@@ -2013,13 +2293,14 @@
     const addClothing = (slot) => {
       const id = equipped[slot];
       if (!id || seen.has(id)) return;
-      const item = getItemById(id);
-      if (!item) return;
+      const rawItem = getItemById(id);
+      if (!rawItem) return;
+      const item = getEffectiveItem(rawItem);
       seen.add(id);
       entries.push({
         slot,
         item,
-        effZ: resolveItemZ(item),
+        effZ: resolveItemZ(item, null, slot),
         weight: SLOT_ORDER_WEIGHT[slot] ?? 0
       });
     };
@@ -2053,8 +2334,9 @@
     for (let i = 0; i < equipped.accessories.length; i++) {
       const id = equipped.accessories[i];
       if (!id || seen.has(id)) continue;
-      const item = getItemById(id);
-      if (!item) continue;
+      const rawItem = getItemById(id);
+      if (!rawItem) continue;
+      const item = getEffectiveItem(rawItem);
       seen.add(id);
       entries.push({
         slot: 'accessory',
@@ -2137,15 +2419,16 @@
     });
   }
 
-  function resolveBoxHeight(target) {
+  function resolveBoxHeight(target, fallbackImagePath = null) {
     if (target.height !== null && target.height !== undefined && Number.isFinite(Number(target.height))) {
       return Number(target.height);
     }
-    return getItemHeight(target, target.image_path ? getImage(target.image_path) : null);
+    const imgPath = target.image_path || fallbackImagePath;
+    return getItemHeight(target, imgPath ? getImage(imgPath) : null);
   }
 
-  function updateBoxElementStyle(el, target) {
-    const h = resolveBoxHeight(target);
+  function updateBoxElementStyle(el, target, fallbackImagePath = null) {
+    const h = resolveBoxHeight(target, fallbackImagePath);
     el.style.left = `${target.offset_x}%`;
     el.style.top = `${target.offset_y}%`;
     el.style.width = `${target.width}%`;
@@ -2153,10 +2436,10 @@
     el.style.transform = target.rotation ? `rotate(${target.rotation}deg)` : '';
   }
 
-  function updateWarpOverlayInPlace(item) {
+  function updateWarpOverlayInPlace(item, fallbackImagePath = null) {
     if (!overlayRefs || overlayRefs.type !== 'warp') return;
     const pts = item.warp_points;
-    const h = resolveBoxHeight(item);
+    const h = resolveBoxHeight(item, fallbackImagePath);
     const cx = item.offset_x + item.width * 0.5;
     const cy = item.offset_y + h * 0.5;
     const rot = item.rotation || 0;
@@ -2274,10 +2557,11 @@
       };
       overlay.onpointerdown = (e) => {
         const liveItem = getItemById(selectedId);
-        if (!liveItem) return;
+        const liveTarget = getActiveFitTarget(liveItem);
+        if (!liveItem || !liveTarget) return;
         cachedOverlayRect = overlay.getBoundingClientRect();
         updateCursor(e);
-        startEraseStroke(e, liveItem, updateCursor);
+        startEraseStroke(e, liveItem, liveTarget, updateCursor);
       };
       return;
     }
@@ -2305,6 +2589,8 @@
     const img = getImage(selected.image_path);
     const h = getItemHeight(selected, img);
     if ((selected.height === null || selected.height === undefined) && img && img.complete && img.naturalWidth > 0) {
+      const liveTarget = getActiveFitTarget(getItemById(selectedId));
+      if (liveTarget) liveTarget.height = h;
       selected.height = h;
     }
 
@@ -2359,17 +2645,17 @@
           box.appendChild(badge);
 
           const syncDom = () => {
-            const liveItem = getItemById(selectedId);
-            if (!liveItem || !liveItem.split_config) return;
-            syncMirroredPiece(liveItem.split_config, side);
-            if (sideBoxes.left) updateBoxElementStyle(sideBoxes.left, liveItem.split_config.left);
-            if (sideBoxes.right) updateBoxElementStyle(sideBoxes.right, liveItem.split_config.right);
+            const liveTarget = getActiveFitTarget(getItemById(selectedId));
+            if (!liveTarget || !liveTarget.split_config) return;
+            syncMirroredPiece(liveTarget.split_config, side);
+            if (sideBoxes.left) updateBoxElementStyle(sideBoxes.left, liveTarget.split_config.left);
+            if (sideBoxes.right) updateBoxElementStyle(sideBoxes.right, liveTarget.split_config.right);
           };
 
           box.addEventListener('pointerdown', (e) => {
             if (e.target.dataset.handle) return;
-            const liveItem = getItemById(selectedId);
-            const livePiece = liveItem && liveItem.split_config ? liveItem.split_config[side] : null;
+            const liveTarget = getActiveFitTarget(getItemById(selectedId));
+            const livePiece = liveTarget && liveTarget.split_config ? liveTarget.split_config[side] : null;
             if (!livePiece) return;
             const switched = activePairSide !== side;
             activePairSide = side;
@@ -2386,8 +2672,8 @@
               el.style.top = hd.top;
               el.style.cursor = hd.cursor;
               el.addEventListener('pointerdown', (e) => {
-                const liveItem = getItemById(selectedId);
-                const livePiece = liveItem && liveItem.split_config ? liveItem.split_config[side] : null;
+                const liveTarget = getActiveFitTarget(getItemById(selectedId));
+                const livePiece = liveTarget && liveTarget.split_config ? liveTarget.split_config[side] : null;
                 if (!livePiece) return;
                 startBoxResize(e, livePiece, hd.id, syncDom);
               });
@@ -2407,14 +2693,16 @@
 
       const syncBoxDom = () => {
         const liveItem = getItemById(selectedId);
-        if (liveItem) updateBoxElementStyle(box, liveItem);
+        const liveTarget = getActiveFitTarget(liveItem);
+        if (liveItem && liveTarget) updateBoxElementStyle(box, liveTarget, liveItem.image_path);
       };
 
       box.addEventListener('pointerdown', (e) => {
         if (e.target.dataset.handle) return;
         const liveItem = getItemById(selectedId);
-        if (!liveItem) return;
-        startBoxMove(e, liveItem, syncBoxDom, false);
+        const liveTarget = getActiveFitTarget(liveItem);
+        if (!liveItem || !liveTarget) return;
+        startBoxMove(e, liveTarget, syncBoxDom, false);
       });
 
       HANDLES.forEach(hd => {
@@ -2426,15 +2714,18 @@
         el.style.cursor = hd.cursor;
         el.addEventListener('pointerdown', (e) => {
           const liveItem = getItemById(selectedId);
-          if (!liveItem) return;
-          startBoxResize(e, liveItem, hd.id, syncBoxDom);
+          const liveTarget = getActiveFitTarget(liveItem);
+          if (!liveItem || !liveTarget) return;
+          startBoxResize(e, liveTarget, hd.id, syncBoxDom, liveItem.image_path);
         });
         box.appendChild(el);
       });
 
       overlay.appendChild(box);
     } else {
-      const pts = ensureWarpGrid(selected);
+      const liveTarget = getActiveFitTarget(getItemById(selectedId));
+      const pts = ensureWarpGrid(liveTarget || selected);
+      if (liveTarget) liveTarget.warp_points = pts;
       selected.warp_points = pts;
       const warpH = resolveBoxHeight(selected);
 
@@ -2506,9 +2797,10 @@
         pin.style.top = `${sy}%`;
         pin.addEventListener('pointerdown', (e) => {
           const liveItem = getItemById(selectedId);
-          if (!liveItem) return;
-          liveItem.warp_points = ensureWarpGrid(liveItem);
-          startPinDrag(e, liveItem, idx);
+          const curTarget = getActiveFitTarget(liveItem);
+          if (!liveItem || !curTarget) return;
+          curTarget.warp_points = ensureWarpGrid(curTarget);
+          startPinDrag(e, liveItem, curTarget, idx);
         });
         overlay.appendChild(pin);
         pins[idx] = pin;
@@ -2530,7 +2822,7 @@
     }
   }
 
-  function startEraseStroke(e, item, updateCursor) {
+  function startEraseStroke(e, item, target, updateCursor) {
     if (e.isPrimary === false) return;
     resetActiveDrag();
     e.preventDefault();
@@ -2538,8 +2830,9 @@
     const rect = $('avatarStage').getBoundingClientRect();
     if (!rect || rect.width < 2 || rect.height < 2) return;
 
+    const fitTarget = target || item;
     const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
-    if (!Array.isArray(item[maskKey])) item[maskKey] = [];
+    if (!Array.isArray(fitTarget[maskKey])) fitTarget[maskKey] = [];
 
     const getPct = (ev) => ({
       x: Number((((ev.clientX - rect.left) / rect.width) * 100).toFixed(2)),
@@ -2550,7 +2843,7 @@
     if (!Number.isFinite(firstPt.x) || !Number.isFinite(firstPt.y)) return;
     const pointerId = e.pointerId;
     const stroke = { r: brushSize, mirror: mirrorMode, pts: [firstPt] };
-    item[maskKey].push(stroke);
+    fitTarget[maskKey].push(stroke);
     isInteractingWithFit = true;
 
     const activeItems = getEquippedItemsSorted();
@@ -2571,7 +2864,7 @@
       if (compositeRafId) return;
       compositeRafId = requestAnimationFrame(() => {
         compositeRafId = 0;
-        compositeMaskUnderLayers(clothingCtx, item, above);
+        compositeMaskUnderLayers(clothingCtx, getEffectiveItem(item), above);
       });
     };
 
@@ -2601,7 +2894,7 @@
         if (compositeRafId) {
           cancelAnimationFrame(compositeRafId);
           compositeRafId = 0;
-          compositeMaskUnderLayers(clothingCtx, item, above);
+          compositeMaskUnderLayers(clothingCtx, getEffectiveItem(item), above);
         }
         markFitDirty(item.id, { delayMs: 300 });
       } finally {
@@ -2674,7 +2967,7 @@
     window.addEventListener('blur', cleanup);
   }
 
-  function startBoxResize(e, target, handle, onAfterUpdate) {
+  function startBoxResize(e, target, handle, onAfterUpdate, fallbackImagePath = null) {
     if (e.isPrimary === false) return;
     resetActiveDrag();
     e.preventDefault();
@@ -2687,7 +2980,7 @@
     const oX = Number(target.offset_x);
     const oY = Number(target.offset_y);
     const oW = Number(target.width);
-    const oH = resolveBoxHeight(target);
+    const oH = resolveBoxHeight(target, fallbackImagePath);
     if (!Number.isFinite(oX) || !Number.isFinite(oY) || !Number.isFinite(oW) || !Number.isFinite(oH) || oW <= 0 || oH <= 0) {
       return;
     }
@@ -2749,30 +3042,31 @@
     window.addEventListener('blur', cleanup);
   }
 
-  function startPinDrag(e, item, pinIdx) {
+  function startPinDrag(e, item, target, pinIdx) {
     if (e.isPrimary === false) return;
     resetActiveDrag();
     e.preventDefault();
     e.stopPropagation();
     const rect = $('avatarStage').getBoundingClientRect();
     if (!rect || rect.width < 2 || rect.height < 2) return;
-    if (!Array.isArray(item.warp_points) || !item.warp_points[pinIdx]) return;
-    const itemW = Number(item.width);
-    const itemH = resolveBoxHeight(item);
+    const fitTarget = target || item;
+    if (!Array.isArray(fitTarget.warp_points) || !fitTarget.warp_points[pinIdx]) return;
+    const itemW = Number(fitTarget.width);
+    const itemH = resolveBoxHeight(fitTarget, item.image_path);
     if (!Number.isFinite(itemW) || !Number.isFinite(itemH) || itemW <= 0 || itemH <= 0) return;
 
     const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
-    const origPt = { ...item.warp_points[pinIdx] };
+    const origPt = { ...fitTarget.warp_points[pinIdx] };
 
     const r = Math.floor(pinIdx / CTRL_SIZE);
     const c = pinIdx % CTRL_SIZE;
     const mirrorC = (CTRL_SIZE - 1) - c;
     const mirrorIdx = r * CTRL_SIZE + mirrorC;
-    const origMirrorPt = (mirrorIdx !== pinIdx && item.warp_points[mirrorIdx]) ? { ...item.warp_points[mirrorIdx] } : null;
+    const origMirrorPt = (mirrorIdx !== pinIdx && fitTarget.warp_points[mirrorIdx]) ? { ...fitTarget.warp_points[mirrorIdx] } : null;
 
-    const rot = item.rotation || 0;
+    const rot = fitTarget.rotation || 0;
     let moved = false;
     isDraggingWarp = true;
     isInteractingWithFit = true;
@@ -2787,20 +3081,20 @@
       const dyLocal = dyUnrot / itemH;
       if (!Number.isFinite(dxLocal) || !Number.isFinite(dyLocal)) return;
 
-      item.warp_points[pinIdx] = {
+      fitTarget.warp_points[pinIdx] = {
         x: Number((origPt.x + dxLocal).toFixed(4)),
         y: Number((origPt.y + dyLocal).toFixed(4))
       };
 
       if (mirrorMode && origMirrorPt) {
-        item.warp_points[mirrorIdx] = {
+        fitTarget.warp_points[mirrorIdx] = {
           x: Number((origMirrorPt.x - dxLocal).toFixed(4)),
           y: Number((origMirrorPt.y + dyLocal).toFixed(4))
         };
       }
 
       moved = true;
-      updateWarpOverlayInPlace(item);
+      updateWarpOverlayInPlace(fitTarget, item.image_path);
       scheduleStageRender({ clothing: true });
     };
     let cleaned = false;
@@ -2856,10 +3150,26 @@
     chips.replaceChildren(frag);
 
     const selected = activeItems.find(i => i.id === selectedFitItemId);
+    const variantRow = $('fitVariantRow');
+    const variantChips = $('fitVariantChips');
     if (!selected) {
       $('selectedFitName').textContent = 'No item';
       $('fitTools').classList.add('hidden');
+      if (variantRow) variantRow.classList.add('hidden');
+      if (variantChips) variantChips.replaceChildren();
       return;
+    }
+
+    const baseItem = getItemById(selected.id);
+    const hasVariants = Boolean(baseItem && getItemVariants(baseItem).length > 0);
+    if (variantRow && variantChips) {
+      if (hasVariants) {
+        variantChips.replaceChildren(buildStylePillStrip(baseItem));
+        variantRow.classList.remove('hidden');
+      } else {
+        variantRow.classList.add('hidden');
+        variantChips.replaceChildren();
+      }
     }
 
     const canMaskUnder = canItemMaskUnder(selected);
@@ -2871,7 +3181,9 @@
     if (!canMaskUnder && fitSubMode === 'mask_under') fitSubMode = 'box';
     if (isSplit && fitSubMode === 'warp') fitSubMode = 'box';
 
-    $('selectedFitName').textContent = selected.name;
+    $('selectedFitName').textContent = selected.active_variant_label
+      ? `${selected.name} (${selected.active_variant_label})`
+      : selected.name;
     $('fitTools').classList.remove('hidden');
     $('fitZSlider').value = selected.z_index;
     $('fitZVal').textContent = selected.z_index;
@@ -2980,6 +3292,7 @@
     if (!outfit) return;
     if (dirtyFitItemIds.size) flushDirtyFitSaves();
     equipped = normalizeSlotsObject(outfit.slots, outfit.item_ids);
+    applyOutfitVariantMap(outfit.variant_map);
     activeEquippedOutfitId = outfit.id;
     syncActiveOutfitHighlight();
     renderStage();
@@ -3064,7 +3377,8 @@
         .map(id => getItemById(id))
         .filter(Boolean)
         .map(i => {
-          const src = getThumbUrl(i);
+          const vId = outfit.variant_map ? outfit.variant_map[String(i.id)] : null;
+          const src = getVariantThumbUrl(i, vId);
           return src
             ? `<img src="${src}" loading="lazy" decoding="async" alt="" title="${escapeHtml(i.name)}" class="w-11 h-11 object-contain bg-avatarBg rounded-lg border border-sand p-1" />`
             : '';
@@ -3267,15 +3581,7 @@
     // 1. Clothing slot selects (including Overshirt mid-layer)
     CLOTHING_SLOTS.forEach(slot => {
       const selectedId = modalOutfitSlots[slot.id] || '';
-      const excluded = new Set();
-      if (slot.id === 'overshirt') {
-        if (modalOutfitSlots.top) excluded.add(modalOutfitSlots.top);
-        if (modalOutfitSlots.outerwear) excluded.add(modalOutfitSlots.outerwear);
-      } else if (slot.id === 'top' || slot.id === 'outerwear') {
-        if (modalOutfitSlots.overshirt) excluded.add(modalOutfitSlots.overshirt);
-      }
-
-      const pool = state.items.filter(i => slot.categories.includes(i.category) && (!excluded.has(i.id) || i.id === selectedId));
+      const pool = state.items.filter(i => getItemCategories(i).includes(slot.id) || i.id === selectedId);
       const row = document.createElement('div');
       row.className = 'flex items-center gap-2';
       row.innerHTML = `
@@ -3286,7 +3592,15 @@
         </select>
       `;
       row.querySelector('select').onchange = (e) => {
-        modalOutfitSlots[slot.id] = Number(e.target.value) || null;
+        const picked = Number(e.target.value) || null;
+        if (picked) {
+          for (const other of CLOTHING_SLOTS) {
+            if (other.id !== slot.id && modalOutfitSlots[other.id] === picked) {
+              modalOutfitSlots[other.id] = null;
+            }
+          }
+        }
+        modalOutfitSlots[slot.id] = picked;
         renderOutfitSlotSelects();
       };
       frag.appendChild(row);
@@ -3449,6 +3763,7 @@
     $('saveOutfitSubmitBtn').textContent = 'Save Outfit';
     $('saveOutfitSubmitBtn').disabled = false;
     modalSelectedTags = new Set();
+    modalOutfitVariantMap = getActiveVariantMapForItems(item_ids);
 
     renderStagedOutfitPhotoRow();
     $('outfitModalViewPhotosBtn').onclick = null;
@@ -3476,6 +3791,7 @@
     $('outfitName').value = outfit.name;
     $('outfitNotes').value = outfit.notes || '';
     modalSelectedTags = new Set(outfit.tags || []);
+    modalOutfitVariantMap = filterVariantMapForItems(outfit.variant_map, outfit.item_ids);
 
     const refreshRow = () => {
       const fresh = state.outfits.find(o => o.id === outfit.id) || outfit;
@@ -3513,7 +3829,7 @@
 
     const filtered = state.items.filter(item => {
       if (q && !item.name.toLowerCase().includes(q)) return false;
-      if (cat && item.category !== cat) return false;
+      if (cat && !getItemCategories(item).includes(cat)) return false;
       if (season && !item.seasons.includes(season)) return false;
       if (warmth && String(item.warmth) !== warmth) return false;
       if (color && !item.color.toLowerCase().includes(color)) return false;
@@ -3585,7 +3901,7 @@
           state.outfits = state.outfits.map(o => {
             const norm = normalizeSlotsObject(o.slots, o.item_ids);
             const { slots, item_ids } = slotsToPayload(norm);
-            return { ...o, slots, item_ids, accessory_ids: slots.accessory_ids };
+            return { ...o, slots, item_ids, accessory_ids: slots.accessory_ids, variant_map: filterVariantMapForItems(o.variant_map, item_ids) };
           });
           removeItemFromEquipped(item.id);
           if (selectedFitItemId === item.id) setSelectedFitItem(null);
@@ -3646,41 +3962,221 @@
     renderStage();
   }
 
+  function setStyleFormError(msg) {
+    const el = $('styleFormError');
+    if (!el) return;
+    if (!msg) {
+      el.textContent = '';
+      el.classList.add('hidden');
+    } else {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+  }
+
+  function resetAddStyleForm({ hide = true } = {}) {
+    if ($('newStyleLabel')) $('newStyleLabel').value = '';
+    if ($('newStyleImage')) $('newStyleImage').value = '';
+    setStyleFormError('');
+    if (hide && $('addStyleFormBox')) $('addStyleFormBox').classList.add('hidden');
+  }
+
+  function renderItemModalStyles(item) {
+    const section = $('itemModalStylesSection');
+    const listEl = $('itemModalStylesList');
+    const hintEl = $('itemModalStylesHint');
+    if (!section || !listEl || !hintEl || !item) return;
+
+    const variants = getItemVariants(item);
+    hintEl.textContent = variants.length
+      ? `${variants.length} extra ${variants.length === 1 ? 'style' : 'styles'}`
+      : 'Default only';
+
+    if (!variants.length) {
+      listEl.classList.add('hidden');
+      listEl.replaceChildren();
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    variants.forEach(v => {
+      const customThumb = (v.thumb_path || v.image_path) ? safeUploadUrl(v.thumb_path || v.image_path) : '';
+      const row = document.createElement('div');
+      row.className = 'flex items-center justify-between gap-2 bg-ivory border border-sand rounded-lg px-2.5 py-1.5';
+      row.innerHTML = `
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+          ${customThumb ? `<div class="w-7 h-7 rounded bg-avatarBg border border-sand/80 flex items-center justify-center shrink-0 overflow-hidden p-0.5"><img src="${customThumb}" loading="lazy" decoding="async" alt="" class="max-h-full max-w-full object-contain" /></div>` : ''}
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-espresso truncate">${escapeHtml(v.label)}</div>
+            ${!customThumb ? '<div class="text-[10px] text-taupe leading-tight">Uses main image</div>' : ''}
+          </div>
+        </div>
+        <button type="button" class="del-style-variant-btn slot-step-btn w-6 h-6 rounded-full text-taupe hover:text-berry hover:bg-berrySoft transition shrink-0" title="Delete style" aria-label="Delete style ${escapeHtml(v.label)}">
+          <span class="ui-icon text-xs" aria-hidden="true">\u00D7</span>
+        </button>
+      `;
+      row.querySelector('.del-style-variant-btn').onclick = () => deleteItemVariant(item.id, v);
+      frag.appendChild(row);
+    });
+
+    listEl.replaceChildren(frag);
+    listEl.classList.remove('hidden');
+  }
+
+  async function deleteItemVariant(itemId, variant) {
+    if (!variant) return;
+    if (!confirm(`Delete style "${variant.label}"? Saved outfits using it will fall back to Default.`)) {
+      return;
+    }
+    try {
+      await apiFetch(`/api/items/${encodeURIComponent(itemId)}/variants/${encodeURIComponent(variant.id)}`, {
+        method: 'DELETE'
+      });
+      const item = getItemById(itemId);
+      if (item) {
+        item.variants = getItemVariants(item).filter(v => v.id !== variant.id);
+      }
+      if (activeVariants.get(itemId) === variant.id) {
+        activeVariants.delete(itemId);
+      }
+      warpedCache.delete(itemId);
+      if (variant.image_path) {
+        imageCache.delete(variant.image_path);
+        failedImageUrls.delete(variant.image_path);
+      }
+      if (variant.thumb_path) {
+        imageCache.delete(variant.thumb_path);
+        failedImageUrls.delete(variant.thumb_path);
+      }
+      state.outfits = state.outfits.map(o => {
+        if (!o.variant_map || o.variant_map[String(itemId)] !== variant.id) return o;
+        const nextMap = { ...o.variant_map };
+        delete nextMap[String(itemId)];
+        return { ...o, variant_map: nextMap };
+      });
+      if (item) renderItemModalStyles(item);
+      renderAll();
+    } catch (err) {
+      alert(err.message);
+    }
+  }
+
+  function renderExtraCategoryPills() {
+    const row = $('extraCategoriesRow');
+    const container = $('extraCategoriesPills');
+    if (!row || !container) return;
+
+    const primary = $('itemCategory').value;
+    if (!CLOTHING_CATEGORY_SET.has(primary)) {
+      modalExtraCategories.clear();
+      row.classList.add('hidden');
+      container.replaceChildren();
+      return;
+    }
+
+    modalExtraCategories.delete(primary);
+    row.classList.remove('hidden');
+
+    const frag = document.createDocumentFragment();
+    EXTRA_CATEGORY_OPTIONS.forEach(opt => {
+      if (opt.id === primary) return;
+      const checked = modalExtraCategories.has(opt.id);
+      const pill = document.createElement('label');
+      pill.className = `extra-cat-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border cursor-pointer transition select-none ${
+        checked
+          ? 'bg-berrySoft/70 border-berry text-espresso font-medium'
+          : 'bg-cream border-sand text-espresso hover:border-berryEdge'
+      }`;
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.name = 'extra_category';
+      cb.value = opt.id;
+      cb.checked = checked;
+      cb.className = 'accent-berry';
+      cb.onchange = () => {
+        if (cb.checked) {
+          modalExtraCategories.add(opt.id);
+        } else {
+          modalExtraCategories.delete(opt.id);
+        }
+        pill.className = `extra-cat-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border cursor-pointer transition select-none ${
+          cb.checked
+            ? 'bg-berrySoft/70 border-berry text-espresso font-medium'
+            : 'bg-cream border-sand text-espresso hover:border-berryEdge'
+        }`;
+      };
+      const text = document.createElement('span');
+      text.textContent = opt.label;
+      pill.appendChild(cb);
+      pill.appendChild(text);
+      frag.appendChild(pill);
+    });
+
+    container.replaceChildren(frag);
+  }
+
+  function clearLegacyCategoryOptions() {
+    const sel = $('itemCategory');
+    if (!sel) return;
+    sel.querySelectorAll('option[data-legacy-cat="1"]').forEach(o => o.remove());
+  }
+
   function openAddItemModal() {
+    clearLegacyCategoryOptions();
     $('itemForm').reset();
     $('editItemId').value = '';
     $('itemModalTitle').textContent = 'Add Clothing Item';
     $('imageUploadRow').classList.remove('hidden');
     $('itemImage').required = true;
+    modalExtraCategories = new Set();
+    renderExtraCategoryPills();
+    resetAddStyleForm({ hide: true });
+    $('itemModalStylesSection').classList.add('hidden');
     $('itemModalPhotosRow').classList.add('hidden');
     $('itemModal').classList.remove('hidden');
   }
 
   function openEditModal(item) {
-    $('editItemId').value = item.id;
+    clearLegacyCategoryOptions();
+    const freshItem = getItemById(item.id) || item;
+    $('editItemId').value = freshItem.id;
     $('itemModalTitle').textContent = 'Edit Clothing Item';
     $('imageUploadRow').classList.add('hidden');
     $('itemImage').required = false;
-    $('itemName').value = item.name;
-    $('itemCategory').value = item.category;
-    $('itemColor').value = item.color;
-    $('itemLocation').value = item.location;
-    $('itemWarmth').value = item.warmth;
+    $('itemName').value = freshItem.name;
+    const catSel = $('itemCategory');
+    if (catSel && freshItem.category && !Array.from(catSel.options).some(o => o.value === freshItem.category)) {
+      const legacyOpt = document.createElement('option');
+      legacyOpt.value = freshItem.category;
+      legacyOpt.dataset.legacyCat = '1';
+      legacyOpt.textContent = freshItem.category.charAt(0).toUpperCase() + freshItem.category.slice(1);
+      catSel.appendChild(legacyOpt);
+    }
+    $('itemCategory').value = freshItem.category;
+    $('itemColor').value = freshItem.color;
+    $('itemLocation').value = freshItem.location;
+    $('itemWarmth').value = freshItem.warmth;
     document.querySelectorAll('input[name="season"]').forEach(cb => {
-      cb.checked = item.seasons.includes(cb.value);
+      cb.checked = freshItem.seasons.includes(cb.value);
     });
-    const photoCount = Number(item.photo_count || 0);
+    modalExtraCategories = new Set(Array.isArray(freshItem.extra_categories) ? freshItem.extra_categories : []);
+    renderExtraCategoryPills();
+    resetAddStyleForm({ hide: true });
+    $('itemModalStylesSection').classList.remove('hidden');
+    renderItemModalStyles(freshItem);
+
+    const photoCount = Number(freshItem.photo_count || 0);
     $('itemModalPhotosRow').classList.remove('hidden');
     $('itemModalPhotosCount').textContent = photoCount > 0
       ? `Worn in ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`
       : 'No photos tagged yet';
     $('itemModalViewPhotosBtn').onclick = () => {
       $('itemModal').classList.add('hidden');
-      openItemPhotosGallery(item.id);
+      openItemPhotosGallery(freshItem.id);
     };
     $('itemModalAddPhotoBtn').onclick = () => {
       $('itemModal').classList.add('hidden');
-      openPhotoModal({ precheckItemIds: [item.id] });
+      openPhotoModal({ precheckItemIds: [freshItem.id] });
     };
     $('itemModal').classList.remove('hidden');
   }
@@ -4168,6 +4664,7 @@
   function clearAvatarStage() {
     if (dirtyFitItemIds.size) flushDirtyFitSaves();
     equipped = emptyEquipped();
+    activeVariants.clear();
     activeEquippedOutfitId = null;
     syncActiveOutfitHighlight();
     setSelectedFitItem(null);
@@ -4246,11 +4743,12 @@
   // Single-item rotation listeners
   $('itemRotSlider').oninput = (e) => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
-    item.rotation = Number(e.target.value);
-    $('itemRotVal').textContent = `${item.rotation}°`;
+    const target = getActiveFitTarget(item);
+    if (!item || !target) return;
+    target.rotation = Number(e.target.value);
+    $('itemRotVal').textContent = `${target.rotation}°`;
     if (overlayRefs && overlayRefs.type === 'box') {
-      updateBoxElementStyle(overlayRefs.box, item);
+      updateBoxElementStyle(overlayRefs.box, target, item.image_path);
       scheduleStageRender({ clothing: true });
     } else {
       scheduleStageRender({ clothing: true, overlay: true });
@@ -4260,8 +4758,9 @@
 
   $('resetItemRotBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
-    item.rotation = 0;
+    const target = getActiveFitTarget(item);
+    if (!item || !target) return;
+    target.rotation = 0;
     $('itemRotSlider').value = 0;
     $('itemRotVal').textContent = '0°';
     scheduleStageRender({ clothing: true, overlay: true });
@@ -4271,8 +4770,9 @@
   // Pair / Mirror mode listeners (shoes & accessories only)
   $('pairSingleBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item || !supportsPairMode(item)) return;
-    item.split_config = null;
+    const target = getActiveFitTarget(item);
+    if (!item || !target || !supportsPairMode(item)) return;
+    target.split_config = null;
     renderFitPanel();
     renderStage();
     markFitDirty(item.id, { delayMs: 200 });
@@ -4280,8 +4780,9 @@
 
   $('pairSplitBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item || !supportsPairMode(item)) return;
-    item.split_config = createSplitConfig(item, 'split');
+    const target = getActiveFitTarget(item);
+    if (!item || !target || !supportsPairMode(item)) return;
+    target.split_config = createSplitConfig(getEffectiveItem(item), 'split');
     activePairSide = 'left';
     renderFitPanel();
     renderStage();
@@ -4290,8 +4791,9 @@
 
   $('pairMirrorBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item || !supportsPairMode(item)) return;
-    item.split_config = createSplitConfig(item, 'mirror');
+    const target = getActiveFitTarget(item);
+    if (!item || !target || !supportsPairMode(item)) return;
+    target.split_config = createSplitConfig(getEffectiveItem(item), 'mirror');
     activePairSide = 'left';
     renderFitPanel();
     renderStage();
@@ -4303,8 +4805,9 @@
 
   $('splitLineSlider').oninput = (e) => {
     const item = getItemById(selectedFitItemId);
-    if (!item || !item.split_config) return;
-    item.split_config.splitX = Number(e.target.value) / 100;
+    const target = getActiveFitTarget(item);
+    if (!item || !target || !target.split_config) return;
+    target.split_config.splitX = Number(e.target.value) / 100;
     $('splitLineVal').textContent = `${e.target.value}%`;
     scheduleStageRender({ clothing: true });
     markFitDirty(item.id, { delayMs: 450 });
@@ -4312,13 +4815,14 @@
 
   $('pieceRotSlider').oninput = (e) => {
     const item = getItemById(selectedFitItemId);
-    if (!item || !item.split_config) return;
-    item.split_config[activePairSide].rotation = Number(e.target.value);
-    syncMirroredPiece(item.split_config, activePairSide);
+    const target = getActiveFitTarget(item);
+    if (!item || !target || !target.split_config) return;
+    target.split_config[activePairSide].rotation = Number(e.target.value);
+    syncMirroredPiece(target.split_config, activePairSide);
     $('pieceRotVal').textContent = `${e.target.value}°`;
     if (overlayRefs && overlayRefs.type === 'split') {
-      if (overlayRefs.boxes.left) updateBoxElementStyle(overlayRefs.boxes.left, item.split_config.left);
-      if (overlayRefs.boxes.right) updateBoxElementStyle(overlayRefs.boxes.right, item.split_config.right);
+      if (overlayRefs.boxes.left) updateBoxElementStyle(overlayRefs.boxes.left, target.split_config.left);
+      if (overlayRefs.boxes.right) updateBoxElementStyle(overlayRefs.boxes.right, target.split_config.right);
       scheduleStageRender({ clothing: true });
     } else {
       scheduleStageRender({ clothing: true, overlay: true });
@@ -4333,36 +4837,40 @@
 
   $('undoEraseBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
+    const target = getActiveFitTarget(item);
+    if (!item || !target) return;
     const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
-    if (!item[maskKey] || !item[maskKey].length) return;
-    item[maskKey].pop();
+    if (!target[maskKey] || !target[maskKey].length) return;
+    target[maskKey].pop();
     scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
     markFitDirty(item.id, { delayMs: 250 });
   };
 
   $('clearEraseBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
+    const target = getActiveFitTarget(item);
+    if (!item || !target) return;
     const maskKey = (fitSubMode === 'mask_under' && canItemMaskUnder(item)) ? 'layer_mask' : 'avatar_mask';
-    item[maskKey] = [];
+    target[maskKey] = [];
     scheduleStageRender({ avatar: maskKey === 'avatar_mask', clothing: maskKey === 'layer_mask' });
     markFitDirty(item.id, { delayMs: 250 });
   };
 
   $('fitZSlider').oninput = (e) => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
-    item.z_index = Number(e.target.value);
-    $('fitZVal').textContent = item.z_index;
+    const target = getActiveFitTarget(item);
+    if (!item || !target) return;
+    target.z_index = Number(e.target.value);
+    $('fitZVal').textContent = target.z_index;
     scheduleStageRender({ clothing: true });
     markFitDirty(item.id, { delayMs: 450 });
   };
 
   $('resetWarpBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
-    item.warp_points = null;
+    const target = getActiveFitTarget(item);
+    if (!item || !target) return;
+    target.warp_points = null;
     warpedCache.delete(item.id);
     renderStage();
     markFitDirty(item.id, { delayMs: 200 });
@@ -4370,8 +4878,9 @@
 
   $('resetAspectBtn').onclick = () => {
     const item = getItemById(selectedFitItemId);
-    if (!item) return;
-    item.height = null;
+    const target = getActiveFitTarget(item);
+    if (!item || !target) return;
+    target.height = null;
     warpedCache.delete(item.id);
     renderStage();
     markFitDirty(item.id, { delayMs: 200 });
@@ -4415,15 +4924,92 @@
   };
 
   $('syncOutfitFromAvatarBtn').onclick = () => {
+    const { item_ids } = slotsToPayload(equipped);
+    modalOutfitVariantMap = getActiveVariantMapForItems(item_ids);
     renderOutfitSlotSelects(equipped);
   };
 
-  $('closeItemModalBtn').onclick = () => $('itemModal').classList.add('hidden');
+  $('closeItemModalBtn').onclick = () => {
+    resetAddStyleForm({ hide: true });
+    $('itemModal').classList.add('hidden');
+  };
+
+  $('toggleAddStyleFormBtn').onclick = () => {
+    const box = $('addStyleFormBox');
+    const willOpen = box.classList.contains('hidden');
+    if (willOpen) {
+      resetAddStyleForm({ hide: false });
+      box.classList.remove('hidden');
+      requestAnimationFrame(() => $('newStyleLabel').focus());
+    } else {
+      resetAddStyleForm({ hide: true });
+    }
+  };
+
+  $('cancelNewStyleBtn').onclick = () => {
+    resetAddStyleForm({ hide: true });
+  };
+
+  async function submitNewStyleVariant() {
+    const editId = Number($('editItemId').value);
+    if (!editId) return;
+    const label = $('newStyleLabel').value.trim();
+    if (!label) {
+      setStyleFormError('Enter a style name (e.g., Tucked, Tied).');
+      $('newStyleLabel').focus();
+      return;
+    }
+
+    const saveBtn = $('saveNewStyleBtn');
+    saveBtn.disabled = true;
+    setStyleFormError('');
+    try {
+      if (dirtyFitItemIds.has(editId)) {
+        await flushDirtyFitSaves({ onlyItemId: editId });
+      }
+      const fd = new FormData();
+      fd.append('label', label);
+      const imgFile = $('newStyleImage').files[0];
+      if (imgFile) fd.append('image', imgFile);
+
+      const created = await apiFetch(`/api/items/${encodeURIComponent(editId)}/variants`, {
+        method: 'POST',
+        body: fd
+      });
+      const item = getItemById(editId);
+      if (item) {
+        if (!Array.isArray(item.variants)) item.variants = [];
+        item.variants.push(created);
+        renderItemModalStyles(item);
+      }
+      resetAddStyleForm({ hide: true });
+      if (activeTab === 'style') renderSlotControls();
+      if (fitMode) renderFitPanel();
+    } catch (err) {
+      setStyleFormError(err.message || 'Could not add style.');
+    } finally {
+      saveBtn.disabled = false;
+    }
+  }
+
+  $('saveNewStyleBtn').onclick = submitNewStyleVariant;
+  $('newStyleLabel').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitNewStyleVariant();
+    }
+  });
+
+  $('itemCategory').addEventListener('change', renderExtraCategoryPills);
 
   $('itemForm').onsubmit = async (e) => {
     e.preventDefault();
     const editId = $('editItemId').value;
+    const primaryCat = $('itemCategory').value;
     const seasons = [...document.querySelectorAll('input[name="season"]:checked')].map(cb => cb.value);
+    const extraCategories = CLOTHING_CATEGORY_SET.has(primaryCat)
+      ? Array.from(modalExtraCategories).filter(c => CLOTHING_CATEGORY_SET.has(c) && c !== primaryCat)
+      : [];
 
     try {
       if (editId) {
@@ -4436,7 +5022,8 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: $('itemName').value,
-            category: $('itemCategory').value,
+            category: primaryCat,
+            extra_categories: extraCategories,
             color: $('itemColor').value,
             location: $('itemLocation').value,
             warmth: $('itemWarmth').value,
@@ -4450,7 +5037,8 @@
         const fd = new FormData();
         fd.append('image', $('itemImage').files[0]);
         fd.append('name', $('itemName').value);
-        fd.append('category', $('itemCategory').value);
+        fd.append('category', primaryCat);
+        fd.append('extra_categories', JSON.stringify(extraCategories));
         fd.append('color', $('itemColor').value);
         fd.append('location', $('itemLocation').value);
         fd.append('warmth', $('itemWarmth').value);
@@ -4487,7 +5075,8 @@
       notes: $('outfitNotes').value,
       tags: Array.from(modalSelectedTags),
       slots,
-      item_ids
+      item_ids,
+      variant_map: filterVariantMapForItems(modalOutfitVariantMap, item_ids)
     };
 
     const submitBtn = $('saveOutfitSubmitBtn');
@@ -5101,9 +5690,11 @@
 
     if (linkedOutfit) {
       equipped = normalizeSlotsObject(linkedOutfit.slots, linkedOutfit.item_ids);
+      applyOutfitVariantMap(linkedOutfit.variant_map);
       activeEquippedOutfitId = linkedOutfit.id;
     } else if (photo.item_ids && photo.item_ids.length) {
       equipped = normalizeSlotsObject(null, photo.item_ids);
+      activeVariants.clear();
       activeEquippedOutfitId = null;
     } else {
       return;

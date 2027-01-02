@@ -54,6 +54,7 @@ db.exec(`
     avatar_mask TEXT DEFAULT NULL,
     layer_mask TEXT DEFAULT NULL,
     split_config TEXT DEFAULT NULL,
+    extra_categories TEXT DEFAULT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -82,12 +83,32 @@ db.exec(`
     UNIQUE(photo_id, item_id)
   );
 
+  CREATE TABLE IF NOT EXISTS item_variants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    image_path TEXT DEFAULT NULL,
+    thumb_path TEXT DEFAULT NULL,
+    offset_x REAL DEFAULT 25,
+    offset_y REAL DEFAULT 20,
+    width REAL DEFAULT 50,
+    height REAL DEFAULT NULL,
+    rotation REAL DEFAULT 0,
+    z_index INTEGER DEFAULT 20,
+    warp_points TEXT DEFAULT NULL,
+    avatar_mask TEXT DEFAULT NULL,
+    layer_mask TEXT DEFAULT NULL,
+    split_config TEXT DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
+
   CREATE INDEX IF NOT EXISTS idx_items_created_at ON items(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_outfits_created_at ON outfits(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_outfit_photos_created_at ON outfit_photos(created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_outfit_photos_outfit_id ON outfit_photos(outfit_id);
   CREATE INDEX IF NOT EXISTS idx_outfit_photos_outfit_created ON outfit_photos(outfit_id, created_at DESC, id DESC);
   CREATE INDEX IF NOT EXISTS idx_photo_items_item_id ON photo_items(item_id);
+  CREATE INDEX IF NOT EXISTS idx_item_variants_item_id ON item_variants(item_id);
 `);
 
 // Safe migrations for existing databases
@@ -101,7 +122,8 @@ const itemMigrations = [
   ['crop_bottom', 'REAL DEFAULT 0'],
   ['avatar_mask', 'TEXT DEFAULT NULL'],
   ['layer_mask', 'TEXT DEFAULT NULL'],
-  ['split_config', 'TEXT DEFAULT NULL']
+  ['split_config', 'TEXT DEFAULT NULL'],
+  ['extra_categories', 'TEXT DEFAULT NULL']
 ];
 for (const [col, def] of itemMigrations) {
   if (!existingCols.has(col)) {
@@ -109,12 +131,23 @@ for (const [col, def] of itemMigrations) {
   }
 }
 
+// One-time non-destructive backfill for extra_categories (runs only on rows where extra_categories IS NULL)
+db.exec(`
+  UPDATE items SET extra_categories = '["top"]'
+  WHERE category = 'overshirt' AND extra_categories IS NULL;
+  UPDATE items SET extra_categories = '[]'
+  WHERE extra_categories IS NULL;
+`);
+
 const outfitCols = new Set(db.prepare('PRAGMA table_info(outfits)').all().map(c => c.name));
 if (!outfitCols.has('tags')) {
   db.exec("ALTER TABLE outfits ADD COLUMN tags TEXT DEFAULT '[]'");
 }
 if (!outfitCols.has('slots')) {
   db.exec('ALTER TABLE outfits ADD COLUMN slots TEXT DEFAULT NULL');
+}
+if (!outfitCols.has('variant_map')) {
+  db.exec("ALTER TABLE outfits ADD COLUMN variant_map TEXT DEFAULT '{}'");
 }
 
 // Precompiled prepared statements for fast request handling
@@ -126,24 +159,24 @@ const stmts = {
   ),
   deleteSetting: db.prepare('DELETE FROM settings WHERE key = ?'),
   listItems: db.prepare('SELECT * FROM items ORDER BY created_at DESC, id DESC'),
-  listItemSummaries: db.prepare('SELECT id, name, category, thumb_path, image_path FROM items ORDER BY created_at DESC, id DESC'),
+  listItemSummaries: db.prepare('SELECT id, name, category, extra_categories, thumb_path, image_path FROM items ORDER BY created_at DESC, id DESC'),
   getItemById: db.prepare('SELECT * FROM items WHERE id = ?'),
   insertItem: db.prepare(`
     INSERT INTO items (
-      name, category, image_path, thumb_path, seasons, color, warmth, location,
+      name, category, extra_categories, image_path, thumb_path, seasons, color, warmth, location,
       offset_x, offset_y, width, height, rotation, z_index,
       warp_points, crop_top, crop_bottom, avatar_mask, layer_mask, split_config
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL)
   `),
   updateItem: db.prepare(`
     UPDATE items
-    SET name = ?, category = ?, seasons = ?, color = ?, warmth = ?, location = ?
+    SET name = ?, category = ?, extra_categories = ?, seasons = ?, color = ?, warmth = ?, location = ?
     WHERE id = ?
   `),
   updateItemClearSplit: db.prepare(`
     UPDATE items
-    SET name = ?, category = ?, seasons = ?, color = ?, warmth = ?, location = ?, split_config = NULL
+    SET name = ?, category = ?, extra_categories = ?, seasons = ?, color = ?, warmth = ?, location = ?, split_config = NULL
     WHERE id = ?
   `),
   updateItemTransform: db.prepare(`
@@ -153,15 +186,39 @@ const stmts = {
     WHERE id = ?
   `),
   deleteItem: db.prepare('DELETE FROM items WHERE id = ?'),
+  listAllVariants: db.prepare('SELECT * FROM item_variants ORDER BY id ASC'),
+  listVariantsByItem: db.prepare('SELECT * FROM item_variants WHERE item_id = ? ORDER BY id ASC'),
+  getVariantById: db.prepare('SELECT * FROM item_variants WHERE id = ? AND item_id = ?'),
+  insertVariant: db.prepare(`
+    INSERT INTO item_variants (
+      item_id, label, image_path, thumb_path,
+      offset_x, offset_y, width, height, rotation, z_index,
+      warp_points, avatar_mask, layer_mask, split_config
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+  updateVariantMeta: db.prepare(`
+    UPDATE item_variants
+    SET label = ?, image_path = ?, thumb_path = ?
+    WHERE id = ? AND item_id = ?
+  `),
+  updateVariantTransform: db.prepare(`
+    UPDATE item_variants
+    SET offset_x = ?, offset_y = ?, width = ?, height = ?, rotation = ?, z_index = ?,
+        warp_points = ?, avatar_mask = ?, layer_mask = ?, split_config = ?
+    WHERE id = ? AND item_id = ?
+  `),
+  clearItemVariantsSplit: db.prepare('UPDATE item_variants SET split_config = NULL WHERE item_id = ?'),
+  deleteVariant: db.prepare('DELETE FROM item_variants WHERE id = ? AND item_id = ?'),
   listOutfits: db.prepare('SELECT * FROM outfits ORDER BY created_at DESC, id DESC'),
   getOutfitById: db.prepare('SELECT * FROM outfits WHERE id = ?'),
   insertOutfit: db.prepare(`
-    INSERT INTO outfits (name, item_ids, slots, seasons, tags, notes)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO outfits (name, item_ids, slots, seasons, tags, notes, variant_map)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `),
   updateOutfit: db.prepare(`
     UPDATE outfits
-    SET name = ?, item_ids = ?, slots = ?, tags = ?, notes = ?
+    SET name = ?, item_ids = ?, slots = ?, tags = ?, notes = ?, variant_map = ?
     WHERE id = ?
   `),
   updateOutfitTags: db.prepare('UPDATE outfits SET tags = ? WHERE id = ?'),
@@ -233,12 +290,15 @@ const stmts = {
 const CATEGORY_DEFAULTS = {
   shoes:     { offset_x: 32, offset_y: 80, width: 36, z_index: 10 },
   bottom:    { offset_x: 26, offset_y: 46, width: 48, z_index: 20 },
+  dress:     { offset_x: 24, offset_y: 20, width: 52, z_index: 25 },
   top:       { offset_x: 24, offset_y: 20, width: 52, z_index: 30 },
+  overshirt: { offset_x: 22, offset_y: 19, width: 55, z_index: 35 },
   outerwear: { offset_x: 21, offset_y: 18, width: 58, z_index: 40 },
   accessory: { offset_x: 37, offset_y: 8,  width: 26, z_index: 50 }
 };
 
 const ALLOWED_CATEGORIES = new Set(Object.keys(CATEGORY_DEFAULTS));
+const CLOTHING_EXTRA_CATEGORIES = new Set(['top', 'overshirt', 'outerwear', 'bottom', 'dress']);
 const ALLOWED_SEASONS = new Set(['Spring', 'Summer', 'Fall', 'Winter']);
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
 const ALLOWED_IMAGE_FORMATS = new Set(['png', 'jpeg', 'webp', 'gif', 'avif']);
@@ -470,6 +530,34 @@ function parseSeasons(raw) {
   return unique;
 }
 
+function parseExtraCategories(raw, primaryCategory) {
+  // Shoes and accessories stay strictly exclusive (no cross-category extra_categories)
+  if (!CLOTHING_EXTRA_CATEGORIES.has(primaryCategory)) {
+    return [];
+  }
+  if (raw === undefined || raw === null || raw === '') {
+    return [];
+  }
+  let list = raw;
+  if (typeof raw === 'string') {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(list)) return null;
+  const unique = [];
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue;
+    const clean = entry.trim();
+    if (!CLOTHING_EXTRA_CATEGORIES.has(clean)) continue;
+    if (clean === primaryCategory) continue;
+    if (!unique.includes(clean)) unique.push(clean);
+  }
+  return unique;
+}
+
 function parseWarmth(raw) {
   if (raw === undefined || raw === null || raw === '') return 3;
   const n = Number(raw);
@@ -551,14 +639,23 @@ function parseOutfitSlots(raw) {
     if (!accessory_ids.includes(id)) accessory_ids.push(id);
   }
 
-  // Avoid placing the exact same item in multiple torso layers
-  const cleanOvershirt = (overshirt && overshirt !== top && overshirt !== outerwear) ? overshirt : null;
-  const cleanOuterwear = (outerwear && outerwear !== top) ? outerwear : null;
+  // Enforce mutually exclusive "OR" placement across all clothing slots
+  const seenClothing = new Set();
+  const claim = (id) => {
+    if (!id || seenClothing.has(id)) return null;
+    seenClothing.add(id);
+    return id;
+  };
+  const cleanTop = claim(top);
+  const cleanOuterwear = claim(outerwear);
+  const cleanOvershirt = claim(overshirt);
+  const cleanBottom = claim(bottom);
+  const cleanShoes = claim(shoes);
 
   return {
-    shoes,
-    bottom,
-    top,
+    shoes: cleanShoes,
+    bottom: cleanBottom,
+    top: cleanTop,
     overshirt: cleanOvershirt,
     outerwear: cleanOuterwear,
     accessory_ids
@@ -598,6 +695,11 @@ function deriveSlotsFromItemIds(itemIds, itemsMap) {
       slots.shoes = id;
     } else if (item.category === 'bottom' && !slots.bottom) {
       slots.bottom = id;
+    } else if (item.category === 'overshirt') {
+      if (!slots.overshirt) slots.overshirt = id;
+      else if (!slots.top && slots.overshirt !== id) slots.top = id;
+    } else if (item.category === 'dress') {
+      if (!slots.top) slots.top = id;
     } else if (item.category === 'top') {
       if (!slots.top) slots.top = id;
       else if (!slots.overshirt && slots.top !== id) slots.overshirt = id;
@@ -808,15 +910,50 @@ async function safeUnlinkUpload(urlPath) {
 
 const PAIR_MODE_CATEGORIES = new Set(['shoes', 'accessory']);
 
-const parseItem = (row) => {
+const parseVariant = (row, category) => {
+  const defaultZ = CATEGORY_DEFAULTS[category]?.z_index ?? 20;
+  const rawZ = row.z_index;
+  const zIndex = (rawZ !== null && rawZ !== undefined && Number.isFinite(Number(rawZ)) && Number(rawZ) > 0)
+    ? Number(rawZ)
+    : defaultZ;
+  return {
+    id: row.id,
+    item_id: row.item_id,
+    label: row.label,
+    image_path: row.image_path || null,
+    thumb_path: row.thumb_path || null,
+    offset_x: Number(row.offset_x),
+    offset_y: Number(row.offset_y),
+    width: Number(row.width),
+    height: (row.height !== null && row.height !== undefined && Number.isFinite(Number(row.height)))
+      ? Number(row.height)
+      : null,
+    rotation: Number(row.rotation) || 0,
+    z_index: zIndex,
+    warp_points: row.warp_points ? safeJsonParse(row.warp_points, null) : null,
+    avatar_mask: row.avatar_mask ? safeJsonParse(row.avatar_mask, []) : [],
+    layer_mask: row.layer_mask ? safeJsonParse(row.layer_mask, []) : [],
+    split_config: PAIR_MODE_CATEGORIES.has(category) && row.split_config
+      ? safeJsonParse(row.split_config, null)
+      : null,
+    created_at: row.created_at
+  };
+};
+
+const parseItem = (row, variants = null) => {
   const { crop_top: _legacyCropTop, crop_bottom: _legacyCropBottom, ...rest } = row;
   const defaultZ = CATEGORY_DEFAULTS[row.category]?.z_index ?? 20;
   const rawZ = row.z_index;
   const zIndex = (rawZ !== null && rawZ !== undefined && Number.isFinite(Number(rawZ)) && Number(rawZ) > 0)
     ? Number(rawZ)
     : defaultZ;
+  const rawExtra = safeJsonParse(row.extra_categories, []);
+  const extra_categories = Array.isArray(rawExtra)
+    ? (parseExtraCategories(rawExtra, row.category) || [])
+    : [];
   return {
     ...rest,
+    extra_categories,
     z_index: zIndex,
     thumb_path: row.thumb_path || row.image_path,
     seasons: safeJsonParse(row.seasons, []),
@@ -826,14 +963,36 @@ const parseItem = (row) => {
     layer_mask: row.layer_mask ? safeJsonParse(row.layer_mask, []) : [],
     split_config: PAIR_MODE_CATEGORIES.has(row.category) && row.split_config
       ? safeJsonParse(row.split_config, null)
-      : null
+      : null,
+    variants: Array.isArray(variants) ? variants : []
   };
 };
+
+function getItemVariantsParsed(itemRow) {
+  return stmts.listVariantsByItem.all(itemRow.id).map(v => parseVariant(v, itemRow.category));
+}
+
+function getAllVariantIdsByItemMap() {
+  const map = new Map();
+  for (const row of stmts.listAllVariants.all()) {
+    let set = map.get(row.item_id);
+    if (!set) {
+      set = new Set();
+      map.set(row.item_id, set);
+    }
+    set.add(row.id);
+  }
+  return map;
+}
 
 function getItemSummariesMap() {
   const map = new Map();
   for (const row of stmts.listItemSummaries.all()) {
-    map.set(row.id, row);
+    const rawExtra = safeJsonParse(row.extra_categories, []);
+    map.set(row.id, {
+      ...row,
+      extra_categories: Array.isArray(rawExtra) ? (parseExtraCategories(rawExtra, row.category) || []) : []
+    });
   }
   return map;
 }
@@ -851,7 +1010,34 @@ function pruneSlotsByItemsMap(slots, itemsMap) {
   };
 }
 
-const parseOutfit = (row, itemsMap = null) => {
+function pruneVariantMap(rawMap, validItemIds, variantIdsByItem) {
+  if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+  const allowedItems = new Set(validItemIds);
+  const out = {};
+  for (const [k, v] of Object.entries(rawMap)) {
+    const itemId = parsePositiveId(k);
+    const variantId = parsePositiveId(v);
+    if (!itemId || !variantId || !allowedItems.has(itemId)) continue;
+    const validVariants = variantIdsByItem ? variantIdsByItem.get(itemId) : null;
+    if (validVariants && !validVariants.has(variantId)) continue;
+    out[String(itemId)] = variantId;
+  }
+  return out;
+}
+
+function parseVariantMapInput(raw, validItemIds, variantIdsByItem) {
+  if (raw === undefined || raw === null) return {};
+  let obj = raw;
+  if (typeof raw === 'string') {
+    const parsed = safeJsonParse(raw, null);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    obj = parsed;
+  }
+  if (typeof obj !== 'object' || Array.isArray(obj)) return null;
+  return pruneVariantMap(obj, validItemIds, variantIdsByItem);
+}
+
+const parseOutfit = (row, itemsMap = null, variantIdsByItem = null) => {
   const rawItemIds = safeJsonParse(row.item_ids, []);
   const itemIds = Array.isArray(rawItemIds) ? rawItemIds : [];
   const parsedSlots = row.slots ? parseOutfitSlots(safeJsonParse(row.slots, null)) : null;
@@ -861,6 +1047,9 @@ const parseOutfit = (row, itemsMap = null) => {
   const normalizedItemIds = parsedSlots
     ? flattenSlotsToItemIds(slots)
     : itemIds.filter(id => resolvedMap.has(id));
+  const resolvedVariantMap = variantIdsByItem || getAllVariantIdsByItemMap();
+  const rawVariantMap = row.variant_map ? safeJsonParse(row.variant_map, {}) : {};
+  const variant_map = pruneVariantMap(rawVariantMap, normalizedItemIds, resolvedVariantMap);
 
   return {
     ...row,
@@ -868,7 +1057,8 @@ const parseOutfit = (row, itemsMap = null) => {
     slots,
     accessory_ids: slots.accessory_ids,
     seasons: safeJsonParse(row.seasons, []),
-    tags: safeJsonParse(row.tags, [])
+    tags: safeJsonParse(row.tags, []),
+    variant_map
   };
 };
 
@@ -968,15 +1158,37 @@ app.get('/api/state', (req, res) => {
     }
   }
 
-  const items = stmts.listItems.all().map(row => ({
-    ...parseItem(row),
+  const rawItems = stmts.listItems.all();
+  const itemCategoryById = new Map(rawItems.map(r => [r.id, r.category]));
+  const variantsByItem = new Map();
+  const variantIdsByItem = new Map();
+  for (const vRow of stmts.listAllVariants.all()) {
+    const cat = itemCategoryById.get(vRow.item_id);
+    if (!cat) continue;
+    let list = variantsByItem.get(vRow.item_id);
+    if (!list) {
+      list = [];
+      variantsByItem.set(vRow.item_id, list);
+    }
+    list.push(parseVariant(vRow, cat));
+
+    let idSet = variantIdsByItem.get(vRow.item_id);
+    if (!idSet) {
+      idSet = new Set();
+      variantIdsByItem.set(vRow.item_id, idSet);
+    }
+    idSet.add(vRow.id);
+  }
+
+  const items = rawItems.map(row => ({
+    ...parseItem(row, variantsByItem.get(row.id) || []),
     photo_count: itemPhotoCounts.get(row.id) || 0
   }));
   const itemsMap = new Map(items.map(i => [i.id, i]));
   const outfits = stmts.listOutfits.all().map(row => {
     const meta = outfitPhotoMeta.get(row.id);
     return {
-      ...parseOutfit(row, itemsMap),
+      ...parseOutfit(row, itemsMap, variantIdsByItem),
       photo_count: meta ? meta.count : 0,
       photo_thumb: meta ? meta.thumb : null
     };
@@ -1082,7 +1294,8 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
     if (!ALLOWED_CATEGORIES.has(category)) {
       return res.status(400).json({ error: 'Invalid category' });
     }
-    if (color === null || location === null || warmth === null || seasons === null) {
+    const extraCategories = parseExtraCategories(body.extra_categories, category);
+    if (color === null || location === null || warmth === null || seasons === null || extraCategories === null) {
       return res.status(400).json({ error: 'Invalid item fields' });
     }
 
@@ -1102,6 +1315,7 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
       info = stmts.insertItem.run(
         name,
         category,
+        JSON.stringify(extraCategories),
         imagePath,
         thumbPath,
         JSON.stringify(seasons),
@@ -1120,7 +1334,7 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
     }
 
     const created = stmts.getItemById.get(info.lastInsertRowid);
-    res.status(201).json({ ...parseItem(created), photo_count: 0 });
+    res.status(201).json({ ...parseItem(created, []), photo_count: 0 });
   } catch (err) {
     next(err);
   }
@@ -1129,6 +1343,9 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
 app.put('/api/items/:id', (req, res) => {
   const id = parsePositiveId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid item ID' });
+
+  const existing = stmts.getItemById.get(id);
+  if (!existing) return res.status(404).json({ error: 'Item not found' });
 
   const body = req.body || {};
   const name = sanitizeString(body.name, 100);
@@ -1142,16 +1359,22 @@ app.put('/api/items/:id', (req, res) => {
   if (!ALLOWED_CATEGORIES.has(category)) {
     return res.status(400).json({ error: 'Invalid category' });
   }
-  if (color === null || location === null || warmth === null || seasons === null) {
+  const hasExtra = Object.prototype.hasOwnProperty.call(body, 'extra_categories') && body.extra_categories !== undefined;
+  const extraCategories = hasExtra
+    ? parseExtraCategories(body.extra_categories, category)
+    : (parseExtraCategories(safeJsonParse(existing.extra_categories, []), category) || []);
+  if (color === null || location === null || warmth === null || seasons === null || extraCategories === null) {
     return res.status(400).json({ error: 'Invalid item fields' });
   }
 
-  const updateStmt = PAIR_MODE_CATEGORIES.has(category)
+  const allowsPair = PAIR_MODE_CATEGORIES.has(category);
+  const updateStmt = allowsPair
     ? stmts.updateItem
     : stmts.updateItemClearSplit;
   const result = updateStmt.run(
     name,
     category,
+    JSON.stringify(extraCategories),
     JSON.stringify(seasons),
     color,
     warmth,
@@ -1159,20 +1382,20 @@ app.put('/api/items/:id', (req, res) => {
     id
   );
   if (result.changes === 0) return res.status(404).json({ error: 'Item not found' });
+  if (!allowsPair) {
+    stmts.clearItemVariantsSplit.run(id);
+  }
 
   const updated = stmts.getItemById.get(id);
   const photoCountRow = stmts.countPhotosForItem.get(id);
-  res.json({ ...parseItem(updated), photo_count: photoCountRow ? photoCountRow.cnt : 0 });
+  res.json({
+    ...parseItem(updated, getItemVariantsParsed(updated)),
+    photo_count: photoCountRow ? photoCountRow.cnt : 0
+  });
 });
 
-app.patch('/api/items/:id/transform', (req, res) => {
-  const id = parsePositiveId(req.params.id);
-  if (!id) return res.status(400).json({ error: 'Invalid item ID' });
-
-  const existing = stmts.getItemById.get(id);
-  if (!existing) return res.status(404).json({ error: 'Item not found' });
-
-  const body = req.body || {};
+function validateTransformPatch(existing, category, rawBody) {
+  const body = rawBody || {};
   const has = (k) => Object.prototype.hasOwnProperty.call(body, k) && body[k] !== undefined;
 
   const offset_x = has('offset_x') ? Number(body.offset_x) : Number(existing.offset_x);
@@ -1182,7 +1405,7 @@ app.patch('/api/items/:id/transform', (req, res) => {
     ? (body.height === null ? null : Number(body.height))
     : (existing.height !== null && existing.height !== undefined ? Number(existing.height) : null);
   const rotation = has('rotation') ? Number(body.rotation) : Number(existing.rotation || 0);
-  const defaultZ = CATEGORY_DEFAULTS[existing.category]?.z_index ?? 20;
+  const defaultZ = CATEGORY_DEFAULTS[category]?.z_index ?? 20;
   const existingZ = (existing.z_index !== null && existing.z_index !== undefined && Number(existing.z_index) > 0)
     ? Number(existing.z_index)
     : defaultZ;
@@ -1196,7 +1419,7 @@ app.patch('/api/items/:id/transform', (req, res) => {
     !isFiniteInRange(rotation, -360, 360) ||
     !isFiniteInRange(z_index, 0, 1000)
   ) {
-    return res.status(400).json({ error: 'Invalid transform parameters' });
+    return { error: 'Invalid transform parameters' };
   }
 
   const warp_points = has('warp_points')
@@ -1210,7 +1433,7 @@ app.patch('/api/items/:id/transform', (req, res) => {
     : (existing.layer_mask ? safeJsonParse(existing.layer_mask, []) : []);
   const split_config = has('split_config')
     ? validateSplitConfig(body.split_config)
-    : (PAIR_MODE_CATEGORIES.has(existing.category) && existing.split_config
+    : (PAIR_MODE_CATEGORIES.has(category) && existing.split_config
       ? safeJsonParse(existing.split_config, null)
       : null);
 
@@ -1220,32 +1443,246 @@ app.patch('/api/items/:id/transform', (req, res) => {
     layer_mask === undefined ||
     split_config === undefined
   ) {
-    return res.status(400).json({ error: 'Invalid warp, mask, or split configuration' });
+    return { error: 'Invalid warp, mask, or split configuration' };
   }
 
-  if (split_config && !PAIR_MODE_CATEGORIES.has(existing.category)) {
-    return res.status(400).json({ error: 'Split/mirror mode is only supported for shoes and accessories' });
+  if (split_config && !PAIR_MODE_CATEGORIES.has(category)) {
+    return { error: 'Split/mirror mode is only supported for shoes and accessories' };
   }
+
+  return {
+    offset_x: Number(offset_x.toFixed(2)),
+    offset_y: Number(offset_y.toFixed(2)),
+    width: Number(width.toFixed(2)),
+    height: height !== null ? Number(height.toFixed(2)) : null,
+    rotation: Number(rotation.toFixed(1)),
+    z_index: Math.round(z_index),
+    warp_points: warp_points ? JSON.stringify(warp_points) : null,
+    avatar_mask: avatar_mask.length ? JSON.stringify(avatar_mask) : null,
+    layer_mask: layer_mask.length ? JSON.stringify(layer_mask) : null,
+    split_config: split_config ? JSON.stringify(split_config) : null
+  };
+}
+
+app.patch('/api/items/:id/transform', (req, res) => {
+  const id = parsePositiveId(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid item ID' });
+
+  const existing = stmts.getItemById.get(id);
+  if (!existing) return res.status(404).json({ error: 'Item not found' });
+
+  const t = validateTransformPatch(existing, existing.category, req.body);
+  if (t.error) return res.status(400).json({ error: t.error });
 
   stmts.updateItemTransform.run(
-    Number(offset_x.toFixed(2)),
-    Number(offset_y.toFixed(2)),
-    Number(width.toFixed(2)),
-    height !== null ? Number(height.toFixed(2)) : null,
-    Number(rotation.toFixed(1)),
-    Math.round(z_index),
-    warp_points ? JSON.stringify(warp_points) : null,
+    t.offset_x,
+    t.offset_y,
+    t.width,
+    t.height,
+    t.rotation,
+    t.z_index,
+    t.warp_points,
     0,
     0,
-    avatar_mask.length ? JSON.stringify(avatar_mask) : null,
-    layer_mask.length ? JSON.stringify(layer_mask) : null,
-    split_config ? JSON.stringify(split_config) : null,
+    t.avatar_mask,
+    t.layer_mask,
+    t.split_config,
     id
   );
 
   const updated = stmts.getItemById.get(id);
   const photoCountRow = stmts.countPhotosForItem.get(id);
-  res.json({ ...parseItem(updated), photo_count: photoCountRow ? photoCountRow.cnt : 0 });
+  res.json({
+    ...parseItem(updated, getItemVariantsParsed(updated)),
+    photo_count: photoCountRow ? photoCountRow.cnt : 0
+  });
+});
+
+// Style Variants CRUD & independent transform routes
+app.post('/api/items/:id/variants', upload.single('image'), async (req, res, next) => {
+  try {
+    const itemId = parsePositiveId(req.params.id);
+    if (!itemId) return res.status(400).json({ error: 'Invalid item ID' });
+
+    const parent = stmts.getItemById.get(itemId);
+    if (!parent) return res.status(404).json({ error: 'Item not found' });
+
+    const label = sanitizeString(req.body?.label, 30);
+    if (!label) return res.status(400).json({ error: 'Style name is required' });
+
+    let imagePath = null;
+    let thumbPath = null;
+    if (req.file) {
+      const saved = await processAndSaveImage(req.file.buffer, 'variant', {
+        maxDim: MAX_GARMENT_DIM,
+        quality: WEBP_GARMENT_QUALITY,
+        alphaQuality: WEBP_ALPHA_QUALITY,
+        preserveAlpha: true,
+        makeThumb: true,
+        thumbMaxDim: MAX_THUMB_DIM,
+        thumbQuality: WEBP_THUMB_QUALITY
+      });
+      imagePath = saved.imagePath;
+      thumbPath = saved.thumbPath;
+    }
+
+    // Smart initialization: inherit parent item's current fit settings
+    const defaultZ = CATEGORY_DEFAULTS[parent.category]?.z_index ?? 20;
+    const initZ = (parent.z_index !== null && parent.z_index !== undefined && Number(parent.z_index) > 0)
+      ? Number(parent.z_index)
+      : defaultZ;
+    const initSplit = PAIR_MODE_CATEGORIES.has(parent.category) ? (parent.split_config || null) : null;
+
+    let info;
+    try {
+      info = stmts.insertVariant.run(
+        itemId,
+        label,
+        imagePath,
+        thumbPath,
+        Number(parent.offset_x),
+        Number(parent.offset_y),
+        Number(parent.width),
+        parent.height !== null && parent.height !== undefined ? Number(parent.height) : null,
+        Number(parent.rotation) || 0,
+        Math.round(initZ),
+        parent.warp_points || null,
+        parent.avatar_mask || null,
+        parent.layer_mask || null,
+        initSplit
+      );
+    } catch (dbErr) {
+      await safeUnlinkUpload(imagePath);
+      await safeUnlinkUpload(thumbPath);
+      throw dbErr;
+    }
+
+    const created = stmts.getVariantById.get(info.lastInsertRowid, itemId);
+    res.status(201).json(parseVariant(created, parent.category));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/items/:id/variants/:variantId', upload.single('image'), async (req, res, next) => {
+  try {
+    const itemId = parsePositiveId(req.params.id);
+    const variantId = parsePositiveId(req.params.variantId);
+    if (!itemId || !variantId) return res.status(400).json({ error: 'Invalid item or style ID' });
+
+    const parent = stmts.getItemById.get(itemId);
+    if (!parent) return res.status(404).json({ error: 'Item not found' });
+
+    const existing = stmts.getVariantById.get(variantId, itemId);
+    if (!existing) return res.status(404).json({ error: 'Style variant not found' });
+
+    const body = req.body || {};
+    const hasLabel = Object.prototype.hasOwnProperty.call(body, 'label') && body.label !== undefined;
+    const nextLabel = hasLabel ? sanitizeString(body.label, 30) : existing.label;
+    if (!nextLabel) return res.status(400).json({ error: 'Style name is required' });
+
+    const clearImage = body.clear_image === true || body.clear_image === 'true' || body.image_path === null;
+    let nextImagePath = existing.image_path || null;
+    let nextThumbPath = existing.thumb_path || null;
+    let newlyWritten = false;
+
+    if (req.file) {
+      const saved = await processAndSaveImage(req.file.buffer, 'variant', {
+        maxDim: MAX_GARMENT_DIM,
+        quality: WEBP_GARMENT_QUALITY,
+        alphaQuality: WEBP_ALPHA_QUALITY,
+        preserveAlpha: true,
+        makeThumb: true,
+        thumbMaxDim: MAX_THUMB_DIM,
+        thumbQuality: WEBP_THUMB_QUALITY
+      });
+      nextImagePath = saved.imagePath;
+      nextThumbPath = saved.thumbPath;
+      newlyWritten = true;
+    } else if (clearImage) {
+      nextImagePath = null;
+      nextThumbPath = null;
+    }
+
+    try {
+      stmts.updateVariantMeta.run(nextLabel, nextImagePath, nextThumbPath, variantId, itemId);
+    } catch (dbErr) {
+      if (newlyWritten) {
+        await safeUnlinkUpload(nextImagePath);
+        await safeUnlinkUpload(nextThumbPath);
+      }
+      throw dbErr;
+    }
+
+    if (existing.image_path && existing.image_path !== nextImagePath) {
+      await safeUnlinkUpload(existing.image_path);
+    }
+    if (existing.thumb_path && existing.thumb_path !== nextThumbPath && existing.thumb_path !== existing.image_path) {
+      await safeUnlinkUpload(existing.thumb_path);
+    }
+
+    const updated = stmts.getVariantById.get(variantId, itemId);
+    res.json(parseVariant(updated, parent.category));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/items/:id/variants/:variantId/transform', (req, res) => {
+  const itemId = parsePositiveId(req.params.id);
+  const variantId = parsePositiveId(req.params.variantId);
+  if (!itemId || !variantId) return res.status(400).json({ error: 'Invalid item or style ID' });
+
+  const parent = stmts.getItemById.get(itemId);
+  if (!parent) return res.status(404).json({ error: 'Item not found' });
+
+  const existing = stmts.getVariantById.get(variantId, itemId);
+  if (!existing) return res.status(404).json({ error: 'Style variant not found' });
+
+  const t = validateTransformPatch(existing, parent.category, req.body);
+  if (t.error) return res.status(400).json({ error: t.error });
+
+  stmts.updateVariantTransform.run(
+    t.offset_x,
+    t.offset_y,
+    t.width,
+    t.height,
+    t.rotation,
+    t.z_index,
+    t.warp_points,
+    t.avatar_mask,
+    t.layer_mask,
+    t.split_config,
+    variantId,
+    itemId
+  );
+
+  const updated = stmts.getVariantById.get(variantId, itemId);
+  res.json(parseVariant(updated, parent.category));
+});
+
+app.delete('/api/items/:id/variants/:variantId', async (req, res, next) => {
+  try {
+    const itemId = parsePositiveId(req.params.id);
+    const variantId = parsePositiveId(req.params.variantId);
+    if (!itemId || !variantId) return res.status(400).json({ error: 'Invalid item or style ID' });
+
+    const existing = stmts.getVariantById.get(variantId, itemId);
+    if (!existing) return res.status(404).json({ error: 'Style variant not found' });
+
+    stmts.deleteVariant.run(variantId, itemId);
+
+    if (existing.image_path) {
+      await safeUnlinkUpload(existing.image_path);
+    }
+    if (existing.thumb_path && existing.thumb_path !== existing.image_path) {
+      await safeUnlinkUpload(existing.thumb_path);
+    }
+
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.delete('/api/items/:id', async (req, res, next) => {
@@ -1256,11 +1693,18 @@ app.delete('/api/items/:id', async (req, res, next) => {
     const item = stmts.getItemById.get(id);
     if (!item) return res.status(404).json({ error: 'Item not found' });
 
+    const childVariants = stmts.listVariantsByItem.all(id);
     stmts.deleteItem.run(id);
 
     await safeUnlinkUpload(item.image_path);
     if (item.thumb_path && item.thumb_path !== item.image_path) {
       await safeUnlinkUpload(item.thumb_path);
+    }
+    for (const v of childVariants) {
+      if (v.image_path) await safeUnlinkUpload(v.image_path);
+      if (v.thumb_path && v.thumb_path !== v.image_path) {
+        await safeUnlinkUpload(v.thumb_path);
+      }
     }
 
     res.json({ deleted: true });
@@ -1297,7 +1741,9 @@ app.post('/api/outfits', (req, res) => {
   if (!name || !resolved) {
     return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
   }
-  if (seasons === null || tags === null || notes === null) {
+  const variantIdsByItem = getAllVariantIdsByItemMap();
+  const variant_map = parseVariantMapInput(body.variant_map, resolved.item_ids, variantIdsByItem);
+  if (seasons === null || tags === null || notes === null || variant_map === null) {
     return res.status(400).json({ error: 'Invalid outfit fields' });
   }
 
@@ -1307,12 +1753,17 @@ app.post('/api/outfits', (req, res) => {
     JSON.stringify(resolved.slots),
     JSON.stringify(seasons),
     JSON.stringify(tags),
-    notes
+    notes,
+    JSON.stringify(variant_map)
   );
   unhideOutfitTags(tags);
 
   const created = stmts.getOutfitById.get(info.lastInsertRowid);
-  res.status(201).json({ ...parseOutfit(created, itemsMap), photo_count: 0, photo_thumb: null });
+  res.status(201).json({
+    ...parseOutfit(created, itemsMap, variantIdsByItem),
+    photo_count: 0,
+    photo_thumb: null
+  });
 });
 
 app.put('/api/outfits/:id', (req, res) => {
@@ -1329,7 +1780,9 @@ app.put('/api/outfits/:id', (req, res) => {
   if (!name || !resolved) {
     return res.status(400).json({ error: 'Outfit name and at least one valid item are required' });
   }
-  if (tags === null || notes === null) {
+  const variantIdsByItem = getAllVariantIdsByItemMap();
+  const variant_map = parseVariantMapInput(body.variant_map, resolved.item_ids, variantIdsByItem);
+  if (tags === null || notes === null || variant_map === null) {
     return res.status(400).json({ error: 'Invalid outfit fields' });
   }
 
@@ -1339,6 +1792,7 @@ app.put('/api/outfits/:id', (req, res) => {
     JSON.stringify(resolved.slots),
     JSON.stringify(tags),
     notes,
+    JSON.stringify(variant_map),
     id
   );
   if (result.changes === 0) return res.status(404).json({ error: 'Outfit not found' });
@@ -1347,7 +1801,7 @@ app.put('/api/outfits/:id', (req, res) => {
   const updated = stmts.getOutfitById.get(id);
   const photoRows = stmts.listOutfitPhotoSummariesByOutfit.all(id);
   res.json({
-    ...parseOutfit(updated, itemsMap),
+    ...parseOutfit(updated, itemsMap, variantIdsByItem),
     photo_count: photoRows.length,
     photo_thumb: photoRows.length ? `/uploads/${path.basename(photoRows[0].filename)}` : null
   });
