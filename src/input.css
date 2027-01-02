@@ -793,6 +793,20 @@ body {
   background: var(--accent-hover);
 }
 
+.warp-pin-dense .warp-pin {
+  width: 7px;
+  height: 7px;
+  border-width: 1px;
+  box-shadow: 0 0 0 1.5px rgb(var(--rgb-accent) / 0.25);
+}
+
+.warp-pin-dense .warp-pin::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 9999px;
+}
+
 .eraser-cursor {
   position: absolute;
   border: 2px solid var(--accent);
