@@ -1,15 +1,22 @@
 services:
-  closet:
+  dressform:
     image: ghcr.io/zdcentral/closet:latest
+    # Uncomment below to build locally from source instead of pulling the prebuilt image:
+    # build: .
     container_name: dressform
     ports:
-      - "8067:3000"
+      - "${DRESSFORM_PORT:-8067}:3000"
     environment:
       NODE_ENV: production
       PORT: "3000"
-      TZ: America/Los_Angeles
+      # Set your local timezone (e.g., America/New_York, America/Los_Angeles, Europe/London)
+      TZ: ${TZ:-UTC}
     volumes:
-      - ./data:/app/data
+      # Named volume works out-of-the-box on all platforms with zero folder permission issues.
+      - dressform_data:/app/data
+      # Prefer a host bind mount instead? Comment out the line above, uncomment below,
+      # and ensure the folder is writable by UID 1000 (mkdir -p ./data && chown 1000:1000 ./data):
+      # - ./data:/app/data
     restart: unless-stopped
     init: true
     read_only: true
@@ -25,3 +32,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+volumes:
+  dressform_data:
+    name: dressform_data
