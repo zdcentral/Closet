@@ -191,6 +191,7 @@
   let activeTab = 'outfits';     // 'outfits' | 'style' | 'closet'
   let activeOutfitTagFilter = '';
   let activeEquippedOutfitId = null;
+  const shuffledHistoryByFilter = Object.create(null);
   let openActionMenuOutfit = null;
   let sheetDetent = 'split';     // 'collapsed' | 'fit' | 'split' | 'expanded'
   let sheetSnapTimer = 0;
@@ -3403,6 +3404,81 @@
     if (fitMode) renderFitPanel();
   }
 
+  function getFilteredOutfits() {
+    return activeOutfitTagFilter
+      ? state.outfits.filter(o => (o.tags || []).some(t => t.toLowerCase() === activeOutfitTagFilter.toLowerCase()))
+      : state.outfits;
+  }
+
+  function updateShuffleButtons(filteredOutfits) {
+    const filtered = Array.isArray(filteredOutfits) ? filteredOutfits : getFilteredOutfits();
+    const isEmpty = filtered.length === 0;
+    const tooltip = isEmpty
+      ? 'No outfits in this category'
+      : (activeOutfitTagFilter ? `Pick a random ${activeOutfitTagFilter} outfit` : 'Pick a random outfit');
+
+    ['shuffleOutfitBtn', 'shuffleOutfitMobileBtn'].forEach(id => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.disabled = isEmpty;
+      btn.title = tooltip;
+      btn.setAttribute('aria-label', tooltip);
+    });
+  }
+
+  function pickNextShuffleOutfit(filtered, filterKey, currentOutfitId, historyMap, rng = Math.random) {
+    if (!Array.isArray(filtered) || filtered.length === 0) return null;
+    const key = String(filterKey || '__all__').toLowerCase();
+    if (!historyMap[key]) historyMap[key] = new Set();
+    const history = historyMap[key];
+
+    const excludeCurrent = (o) => filtered.length <= 1 || currentOutfitId === null || String(o.id) !== String(currentOutfitId);
+    let pool = filtered.filter(o => !history.has(o.id) && excludeCurrent(o));
+
+    if (!pool.length) {
+      history.clear();
+      pool = filtered.filter(excludeCurrent);
+      if (!pool.length) pool = filtered;
+    }
+
+    const rand = typeof rng === 'function' ? rng() : Math.random();
+    const idx = Math.max(0, Math.min(pool.length - 1, Math.floor(rand * pool.length)));
+    const picked = pool[idx];
+    history.add(picked.id);
+    return picked;
+  }
+
+  function shuffleOutfit() {
+    const filtered = getFilteredOutfits();
+    const picked = pickNextShuffleOutfit(
+      filtered,
+      activeOutfitTagFilter,
+      activeEquippedOutfitId,
+      shuffledHistoryByFilter
+    );
+    if (!picked) return;
+
+    closeOutfitActionMenu();
+    wearOutfit(picked);
+
+    const list = $('outfitsList');
+    if (list) {
+      const card = Array.from(list.querySelectorAll('.outfit-card'))
+        .find(el => el.dataset.outfitId === String(picked.id));
+      if (card) {
+        if (typeof card.scrollIntoView === 'function') {
+          card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        card.classList.remove('shuffle-picked');
+        void card.offsetWidth;
+        card.classList.add('shuffle-picked');
+        card.addEventListener('animationend', () => {
+          card.classList.remove('shuffle-picked');
+        }, { once: true });
+      }
+    }
+  }
+
   async function deleteOutfit(outfit) {
     if (!outfit) return;
     if (!confirm(`Delete outfit "${outfit.name}"?`)) return;
@@ -3461,9 +3537,8 @@
     const list = $('outfitsList');
     const prevScrollTop = list.scrollTop;
 
-    const filtered = activeOutfitTagFilter
-      ? state.outfits.filter(o => (o.tags || []).some(t => t.toLowerCase() === activeOutfitTagFilter.toLowerCase()))
-      : state.outfits;
+    const filtered = getFilteredOutfits();
+    updateShuffleButtons(filtered);
 
     if (!filtered.length) {
       list.innerHTML = `<div class="col-span-full text-center py-10 px-4 bg-cream border border-dashed border-sand rounded-2xl text-sm text-taupe">${
@@ -5032,6 +5107,12 @@
       openPhotoModal({ outfitId: linkedOutfitId, precheckItemIds });
     };
   }
+
+  // Filter-aware random outfit shuffle (desktop header & mobile filter strip)
+  ['shuffleOutfitBtn', 'shuffleOutfitMobileBtn'].forEach(id => {
+    const btn = $(id);
+    if (btn) btn.onclick = () => shuffleOutfit();
+  });
 
   // Mobile outfit card action menu popover listeners
   if ($('outfitActionMenu')) {

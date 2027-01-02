@@ -264,9 +264,29 @@
         <div id="tabPanelOutfits" class="bg-ivory border border-sand rounded-2xl p-5 shadow-sm space-y-4">
           <div class="flex items-center justify-between gap-2">
             <h2 class="font-serif text-xl font-semibold text-espresso">Saved Outfits</h2>
+            <button
+              id="shuffleOutfitBtn"
+              type="button"
+              class="shuffle-outfit-btn icon-pill text-xs font-medium bg-berrySoft hover:bg-berry text-softText hover:text-onAccent border border-berryEdge px-3 py-1.5 rounded-full shadow-sm transition"
+              title="Pick a random outfit"
+              aria-label="Pick a random outfit"
+            >
+              <span class="ui-icon" aria-hidden="true">&#x21C4;&#xFE0E;</span><span>Shuffle</span>
+            </button>
           </div>
-          <!-- Outfit Category Filter Bar -->
-          <div id="outfitTagFilterBar" class="flex flex-wrap gap-1.5"></div>
+          <!-- Outfit Category Filter Bar (+ pinned mobile Shuffle pill) -->
+          <div id="outfitFilterRow" class="outfit-filter-row">
+            <div id="outfitTagFilterBar" class="flex flex-wrap gap-1.5"></div>
+            <button
+              id="shuffleOutfitMobileBtn"
+              type="button"
+              class="shuffle-outfit-btn shuffle-outfit-mobile-btn icon-pill text-xs font-medium bg-berrySoft hover:bg-berry text-softText hover:text-onAccent border border-berryEdge px-3 py-1 rounded-full shadow-sm transition"
+              title="Pick a random outfit"
+              aria-label="Pick a random outfit"
+            >
+              <span class="ui-icon" aria-hidden="true">&#x21C4;&#xFE0E;</span><span>Shuffle</span>
+            </button>
+          </div>
           <div id="outfitsList" class="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[600px] overflow-y-auto pr-1"></div>
         </div>
 

@@ -261,8 +261,43 @@ body {
 /* Mobile-only elements remain hidden on desktop (> 768px) */
 .mobile-sheet-header,
 .outfit-card-more-btn,
-.stage-float-pill--photo {
+.stage-float-pill--photo,
+.shuffle-outfit-mobile-btn {
   display: none;
+}
+
+.shuffle-outfit-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.shuffle-outfit-btn:disabled:hover {
+  background-color: var(--soft-accent-bg);
+  color: var(--soft-accent-text);
+}
+
+.outfit-card.is-active-look {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1.5px rgb(var(--rgb-accent) / 0.35);
+}
+
+@keyframes shufflePickedPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(var(--rgb-accent) / 0.55);
+    border-color: var(--accent);
+  }
+  45% {
+    box-shadow: 0 0 0 5px rgb(var(--rgb-accent) / 0.25);
+    border-color: var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 1.5px rgb(var(--rgb-accent) / 0.35);
+    border-color: var(--accent);
+  }
+}
+
+.outfit-card.shuffle-picked {
+  animation: shufflePickedPulse 0.65s ease-out;
 }
 
 /* Unified Frosted Overlay Pills directly inside #avatarStage (Desktop & Mobile) */
@@ -642,7 +677,18 @@ body {
     display: none;
   }
 
+  #outfitFilterRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    margin-top: 0;
+  }
+
   #outfitTagFilterBar {
+    flex: 1 1 0%;
+    min-width: 0;
     display: flex;
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -658,6 +704,11 @@ body {
   }
 
   #outfitTagFilterBar > button {
+    flex-shrink: 0;
+  }
+
+  .shuffle-outfit-mobile-btn {
+    display: inline-flex;
     flex-shrink: 0;
   }
 
