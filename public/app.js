@@ -106,9 +106,9 @@
     'Best day yet'
   ];
 
-  const CTRL_SIZE = 6;
-  const RENDER_DIVS = 16;
-  const RENDER_DIVS_DRAG = 8;
+  const WARP_GRID_PRESETS = [2, 3, 4, 5, 6, 8];
+  const ALLOWED_WARP_LENGTHS = new Set([4, 9, 16, 25, 36, 64]);
+  const DEFAULT_WARP_GRID_SIZE = 4;
   const STAGE_W = 720;
   const STAGE_H = 1280;
   const STAGE_RATIO = STAGE_W / STAGE_H;
@@ -741,11 +741,9 @@
 
     let warp_points = null;
     if (src.warp_points !== null && src.warp_points !== undefined) {
-      if (!Array.isArray(src.warp_points) || src.warp_points.length < 4 || src.warp_points.length > 100) {
+      if (!Array.isArray(src.warp_points) || !ALLOWED_WARP_LENGTHS.has(src.warp_points.length)) {
         return null;
       }
-      const side = Math.round(Math.sqrt(src.warp_points.length));
-      if (side * side !== src.warp_points.length || side < 2) return null;
       for (const pt of src.warp_points) {
         if (!pt || !isFiniteNumInRange(Number(pt.x), -5, 5) || !isFiniteNumInRange(Number(pt.y), -5, 5)) {
           return null;
@@ -1367,11 +1365,23 @@
     }
   }
 
-  function defaultWarpGrid(size = CTRL_SIZE) {
+  function getWarpGridSize(warpPoints) {
+    if (!Array.isArray(warpPoints) || !ALLOWED_WARP_LENGTHS.has(warpPoints.length)) {
+      return DEFAULT_WARP_GRID_SIZE;
+    }
+    return Math.round(Math.sqrt(warpPoints.length));
+  }
+
+  function createDefaultWarpPoints(gridSize = DEFAULT_WARP_GRID_SIZE) {
+    const n = WARP_GRID_PRESETS.includes(gridSize) ? gridSize : DEFAULT_WARP_GRID_SIZE;
     const pts = [];
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        pts.push({ x: c / (size - 1), y: r / (size - 1) });
+    const denom = n - 1;
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        pts.push({
+          x: Number((c / denom).toFixed(4)),
+          y: Number((r / denom).toFixed(4))
+        });
       }
     }
     return pts;
@@ -1380,13 +1390,14 @@
   function isIdentityWarp(item) {
     const pts = item.warp_points;
     if (!pts || !pts.length) return true;
-    if (pts.length !== CTRL_SIZE * CTRL_SIZE) return false;
-    const denom = CTRL_SIZE - 1;
-    for (let r = 0; r < CTRL_SIZE; r++) {
+    const n = Math.round(Math.sqrt(pts.length));
+    if (n * n !== pts.length || n < 2) return true;
+    const denom = n - 1;
+    for (let r = 0; r < n; r++) {
       const expY = r / denom;
-      for (let c = 0; c < CTRL_SIZE; c++) {
-        const pt = pts[r * CTRL_SIZE + c];
-        if (Math.abs(pt.x - c / denom) > 1e-4 || Math.abs(pt.y - expY) > 1e-4) {
+      for (let c = 0; c < n; c++) {
+        const pt = pts[r * n + c];
+        if (!pt || Math.abs(pt.x - c / denom) > 1e-4 || Math.abs(pt.y - expY) > 1e-4) {
           return false;
         }
       }
@@ -1430,39 +1441,58 @@
     return { x, y };
   }
 
-  function evalBicubic(pts, size, u, v) {
-    const gu = Math.max(0, Math.min(1, u)) * (size - 1);
-    const gv = Math.max(0, Math.min(1, v)) * (size - 1);
-    const c0 = Math.min(size - 2, Math.floor(gu));
-    const r0 = Math.min(size - 2, Math.floor(gv));
+  function evalWarpSurface(ctrlPts, gridSize, u, v) {
+    const cu = Math.max(0, Math.min(1, u));
+    const cv = Math.max(0, Math.min(1, v));
+
+    // Clean bilinear interpolation for 2x2 perspective grids (zero overshoot)
+    if (gridSize === 2) {
+      const p00 = ctrlPts[0];
+      const p01 = ctrlPts[1];
+      const p10 = ctrlPts[2];
+      const p11 = ctrlPts[3];
+      const topX = p00.x + (p01.x - p00.x) * cu;
+      const topY = p00.y + (p01.y - p00.y) * cu;
+      const botX = p10.x + (p11.x - p10.x) * cu;
+      const botY = p10.y + (p11.y - p10.y) * cu;
+      return {
+        x: topX + (botX - topX) * cv,
+        y: topY + (botY - topY) * cv
+      };
+    }
+
+    const gu = cu * (gridSize - 1);
+    const gv = cv * (gridSize - 1);
+    const c0 = Math.min(gridSize - 2, Math.floor(gu));
+    const r0 = Math.min(gridSize - 2, Math.floor(gv));
     const tu = gu - c0;
     const tv = gv - r0;
 
-    const p00 = sampleGrid(pts, size, r0 - 1, c0 - 1);
-    const p01 = sampleGrid(pts, size, r0 - 1, c0);
-    const p02 = sampleGrid(pts, size, r0 - 1, c0 + 1);
-    const p03 = sampleGrid(pts, size, r0 - 1, c0 + 2);
+    const p00 = sampleGrid(ctrlPts, gridSize, r0 - 1, c0 - 1);
+    const p01 = sampleGrid(ctrlPts, gridSize, r0 - 1, c0);
+    const p02 = sampleGrid(ctrlPts, gridSize, r0 - 1, c0 + 1);
+    const p03 = sampleGrid(ctrlPts, gridSize, r0 - 1, c0 + 2);
     const rx0 = catmullRom(p00.x, p01.x, p02.x, p03.x, tu);
     const ry0 = catmullRom(p00.y, p01.y, p02.y, p03.y, tu);
 
-    const p10 = sampleGrid(pts, size, r0, c0 - 1);
-    const p11 = sampleGrid(pts, size, r0, c0);
-    const p12 = sampleGrid(pts, size, r0, c0 + 1);
-    const p13 = sampleGrid(pts, size, r0, c0 + 2);
+    const p10 = sampleGrid(ctrlPts, gridSize, r0, c0 - 1);
+    const p11 = sampleGrid(ctrlPts, gridSize, r0, c0);
+    const p12 = sampleGrid(ctrlPts, gridSize, r0, c0 + 1);
+    const p13 = sampleGrid(ctrlPts, gridSize, r0, c0 + 2);
     const rx1 = catmullRom(p10.x, p11.x, p12.x, p13.x, tu);
     const ry1 = catmullRom(p10.y, p11.y, p12.y, p13.y, tu);
 
-    const p20 = sampleGrid(pts, size, r0 + 1, c0 - 1);
-    const p21 = sampleGrid(pts, size, r0 + 1, c0);
-    const p22 = sampleGrid(pts, size, r0 + 1, c0 + 1);
-    const p23 = sampleGrid(pts, size, r0 + 1, c0 + 2);
+    const p20 = sampleGrid(ctrlPts, gridSize, r0 + 1, c0 - 1);
+    const p21 = sampleGrid(ctrlPts, gridSize, r0 + 1, c0);
+    const p22 = sampleGrid(ctrlPts, gridSize, r0 + 1, c0 + 1);
+    const p23 = sampleGrid(ctrlPts, gridSize, r0 + 1, c0 + 2);
     const rx2 = catmullRom(p20.x, p21.x, p22.x, p23.x, tu);
     const ry2 = catmullRom(p20.y, p21.y, p22.y, p23.y, tu);
 
-    const p30 = sampleGrid(pts, size, r0 + 2, c0 - 1);
-    const p31 = sampleGrid(pts, size, r0 + 2, c0);
-    const p32 = sampleGrid(pts, size, r0 + 2, c0 + 1);
-    const p33 = sampleGrid(pts, size, r0 + 2, c0 + 2);
+    const p30 = sampleGrid(ctrlPts, gridSize, r0 + 2, c0 - 1);
+    const p31 = sampleGrid(ctrlPts, gridSize, r0 + 2, c0);
+    const p32 = sampleGrid(ctrlPts, gridSize, r0 + 2, c0 + 1);
+    const p33 = sampleGrid(ctrlPts, gridSize, r0 + 2, c0 + 2);
     const rx3 = catmullRom(p30.x, p31.x, p32.x, p33.x, tu);
     const ry3 = catmullRom(p30.y, p31.y, p32.y, p33.y, tu);
 
@@ -1472,21 +1502,35 @@
     };
   }
 
-  function ensureWarpGrid(item) {
-    const expected = CTRL_SIZE * CTRL_SIZE;
-    if (!item.warp_points || !item.warp_points.length) return defaultWarpGrid(CTRL_SIZE);
-    if (item.warp_points.length === expected) return item.warp_points;
-
-    const oldSize = Math.round(Math.sqrt(item.warp_points.length));
-    if (oldSize * oldSize !== item.warp_points.length || oldSize < 2) return defaultWarpGrid(CTRL_SIZE);
-
-    const resampled = [];
-    for (let r = 0; r < CTRL_SIZE; r++) {
-      for (let c = 0; c < CTRL_SIZE; c++) {
-        const pt = evalBicubic(item.warp_points, oldSize, c / (CTRL_SIZE - 1), r / (CTRL_SIZE - 1));
-        resampled.push({ x: Number(pt.x.toFixed(4)), y: Number(pt.y.toFixed(4)) });
+  function resampleWarpPoints(currentPts, oldN, newN) {
+    const nextPts = [];
+    for (let row = 0; row < newN; row++) {
+      const v = row / (newN - 1);
+      for (let col = 0; col < newN; col++) {
+        const u = col / (newN - 1);
+        const pt = evalWarpSurface(currentPts, oldN, u, v);
+        nextPts.push({
+          x: Number(pt.x.toFixed(4)),
+          y: Number(pt.y.toFixed(4))
+        });
       }
     }
+    return nextPts;
+  }
+
+  function ensureWarpGrid(item) {
+    if (!item.warp_points || !item.warp_points.length) {
+      return createDefaultWarpPoints(DEFAULT_WARP_GRID_SIZE);
+    }
+    if (ALLOWED_WARP_LENGTHS.has(item.warp_points.length)) {
+      return item.warp_points;
+    }
+
+    const oldSize = Math.round(Math.sqrt(item.warp_points.length));
+    if (oldSize * oldSize !== item.warp_points.length || oldSize < 2) {
+      return createDefaultWarpPoints(DEFAULT_WARP_GRID_SIZE);
+    }
+    const resampled = resampleWarpPoints(item.warp_points, oldSize, DEFAULT_WARP_GRID_SIZE);
     item.warp_points = resampled;
     return resampled;
   }
@@ -2149,14 +2193,14 @@
     }
   }
 
-  function buildWarpCacheKey(item, img, h, divs, canvasW, canvasH, ctrlPts) {
+  function buildWarpCacheKey(item, img, h, gridSize, divs, canvasW, canvasH, ctrlPts) {
     let ptsHash = '';
     for (let i = 0; i < ctrlPts.length; i++) {
       ptsHash += `${ctrlPts[i].x},${ctrlPts[i].y};`;
     }
     const splitFlag = (supportsPairMode(item) && item.split_config) ? 1 : 0;
     const varKey = item.active_variant_id || 'default';
-    return `${varKey}|${item.image_path}|${img.naturalWidth}x${img.naturalHeight}|${canvasW}x${canvasH}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|${divs}|${splitFlag}|${ptsHash}`;
+    return `${varKey}|${item.image_path}|${img.naturalWidth}x${img.naturalHeight}|${canvasW}x${canvasH}|${item.offset_x}|${item.offset_y}|${item.width}|${h}|${item.rotation || 0}|g${gridSize}|d${divs}|${splitFlag}|${ptsHash}`;
   }
 
   function drawWarpedItem(ctx, item, img, canvasW, canvasH) {
@@ -2167,7 +2211,7 @@
 
     const h = getItemHeight(item, img);
 
-    // Fast path: unwarped items render with a single drawImage instead of 512 triangles
+    // Fast path: unwarped items render with a single drawImage instead of triangulating
     if (isIdentityWarp(item)) {
       const dx = (item.offset_x / 100) * canvasW;
       const dy = (item.offset_y / 100) * canvasH;
@@ -2190,8 +2234,11 @@
     }
 
     const ctrlPts = ensureWarpGrid(item);
-    const divs = (isDraggingWarp && item.id === selectedFitItemId) ? RENDER_DIVS_DRAG : RENDER_DIVS;
-    const cacheKey = buildWarpCacheKey(item, img, h, divs, canvasW, canvasH, ctrlPts);
+    const gridSize = getWarpGridSize(ctrlPts);
+    const renderDivs = Math.max(16, (gridSize - 1) * 4);
+    const dragDivs = Math.min(10, Math.max(8, gridSize + 2));
+    const divs = (isDraggingWarp && item.id === selectedFitItemId) ? dragDivs : renderDivs;
+    const cacheKey = buildWarpCacheKey(item, img, h, gridSize, divs, canvasW, canvasH, ctrlPts);
     let cached = warpedCache.get(item.id);
 
     if (cached && cached.key === cacheKey) {
@@ -2221,7 +2268,7 @@
       const texV = v * img.naturalHeight;
       for (let c = 0; c <= divs; c++) {
         const u = c / divs;
-        const pt = evalBicubic(ctrlPts, CTRL_SIZE, u, v);
+        const pt = evalWarpSurface(ctrlPts, gridSize, u, v);
         verts[r * cols + c] = {
           x: ((item.offset_x + pt.x * item.width) / 100) * canvasW,
           y: ((item.offset_y + pt.y * h) / 100) * canvasH,
@@ -2474,6 +2521,7 @@
   function renderFitOverlay(activeItems) {
     const overlay = $('fitOverlay');
     overlay.innerHTML = '';
+    overlay.classList.remove('warp-pin-dense');
     overlay.style.cursor = 'default';
     overlay.style.touchAction = '';
     overlay.onpointerdown = null;
@@ -2727,6 +2775,8 @@
       const pts = ensureWarpGrid(liveTarget || selected);
       if (liveTarget) liveTarget.warp_points = pts;
       selected.warp_points = pts;
+      const gridSize = getWarpGridSize(pts);
+      overlay.classList.toggle('warp-pin-dense', gridSize >= 6);
       const warpH = resolveBoxHeight(selected);
 
       const svgNS = 'http://www.w3.org/2000/svg';
@@ -2758,11 +2808,11 @@
       }
 
       const edges = [];
-      for (let r = 0; r < CTRL_SIZE; r++) {
-        for (let c = 0; c < CTRL_SIZE; c++) {
-          const idxA = r * CTRL_SIZE + c;
+      for (let r = 0; r < gridSize; r++) {
+        for (let c = 0; c < gridSize; c++) {
+          const idxA = r * gridSize + c;
           const [x1, y1] = stagePt(pts[idxA]);
-          if (c < CTRL_SIZE - 1) {
+          if (c < gridSize - 1) {
             const idxB = idxA + 1;
             const [x2, y2] = stagePt(pts[idxB]);
             const line = document.createElementNS(svgNS, 'line');
@@ -2773,8 +2823,8 @@
             svg.appendChild(line);
             edges.push({ a: idxA, b: idxB, line });
           }
-          if (r < CTRL_SIZE - 1) {
-            const idxB = (r + 1) * CTRL_SIZE + c;
+          if (r < gridSize - 1) {
+            const idxB = (r + 1) * gridSize + c;
             const [x2, y2] = stagePt(pts[idxB]);
             const line = document.createElementNS(svgNS, 'line');
             line.setAttribute('x1', x1); line.setAttribute('y1', y1);
@@ -3060,10 +3110,11 @@
     const startY = e.clientY;
     const origPt = { ...fitTarget.warp_points[pinIdx] };
 
-    const r = Math.floor(pinIdx / CTRL_SIZE);
-    const c = pinIdx % CTRL_SIZE;
-    const mirrorC = (CTRL_SIZE - 1) - c;
-    const mirrorIdx = r * CTRL_SIZE + mirrorC;
+    const gridSize = getWarpGridSize(fitTarget.warp_points);
+    const r = Math.floor(pinIdx / gridSize);
+    const c = pinIdx % gridSize;
+    const mirrorC = (gridSize - 1) - c;
+    const mirrorIdx = r * gridSize + mirrorC;
     const origMirrorPt = (mirrorIdx !== pinIdx && fitTarget.warp_points[mirrorIdx]) ? { ...fitTarget.warp_points[mirrorIdx] } : null;
 
     const rot = fitTarget.rotation || 0;
@@ -3236,6 +3287,36 @@
       }
     }
 
+    const warpGridRow = $('warpGridRow');
+    const warpGridPresets = $('warpGridPresets');
+    const showWarpGrid = isWarp && !isSplit;
+    if (warpGridRow) {
+      warpGridRow.classList.toggle('hidden', !showWarpGrid);
+      if (showWarpGrid && warpGridPresets) {
+        const activeGridSize = getWarpGridSize(selected.warp_points);
+        const countText = $('warpGridCountText');
+        if (countText) {
+          countText.textContent = `${activeGridSize}×${activeGridSize} (${activeGridSize * activeGridSize} pts)`;
+        }
+        const pFrag = document.createDocumentFragment();
+        WARP_GRID_PRESETS.forEach(n => {
+          const active = n === activeGridSize;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.warpGrid = String(n);
+          btn.className = `warp-grid-btn text-[11px] font-medium py-1 rounded-lg border transition ${
+            active
+              ? 'bg-berry text-onAccent border-berry shadow-sm'
+              : 'bg-ivory text-espresso border-sand hover:border-berryEdge'
+          }`;
+          btn.textContent = `${n}×${n}`;
+          btn.onclick = () => changeWarpGridSize(n);
+          pFrag.appendChild(btn);
+        });
+        warpGridPresets.replaceChildren(pFrag);
+      }
+    }
+
     $('clearEraseBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u00D7</span><span>${
       isMaskUnder
         ? (activeSlot === 'overshirt' ? 'Clear Top Mask' : 'Clear Under Mask')
@@ -3250,6 +3331,28 @@
     $('toggleMirrorBtn').className = `text-xs font-semibold px-3 py-1 rounded-full transition ${
       mirrorMode ? 'bg-berry text-onAccent' : 'bg-linen text-taupe border border-sand'
     }`;
+  }
+
+  function changeWarpGridSize(newN) {
+    if (!WARP_GRID_PRESETS.includes(newN)) return;
+    const item = getItemById(selectedFitItemId);
+    const target = getActiveFitTarget(item);
+    if (!item || !target || (supportsPairMode(item) && target.split_config)) return;
+
+    resetActiveDrag();
+    const currentPts = ensureWarpGrid(target);
+    const oldN = getWarpGridSize(currentPts);
+    if (oldN === newN && Array.isArray(target.warp_points) && target.warp_points.length === newN * newN) {
+      return;
+    }
+
+    target.warp_points = isIdentityWarp(target)
+      ? createDefaultWarpPoints(newN)
+      : resampleWarpPoints(currentPts, oldN, newN);
+    warpedCache.delete(item.id);
+    renderFitPanel();
+    renderStage();
+    persistItemTransform(item.id, { showFeedback: false });
   }
 
   function renderOutfitTagFilterBar() {
@@ -5103,8 +5206,10 @@
     const item = getItemById(selectedFitItemId);
     const target = getActiveFitTarget(item);
     if (!item || !target) return;
-    target.warp_points = null;
+    const currentGridSize = getWarpGridSize(target.warp_points);
+    target.warp_points = createDefaultWarpPoints(currentGridSize);
     warpedCache.delete(item.id);
+    renderFitPanel();
     renderStage();
     markFitDirty(item.id, { delayMs: 200 });
   };

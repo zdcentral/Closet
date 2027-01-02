@@ -727,11 +727,11 @@ function deriveSlotsFromItemIds(itemIds, itemsMap) {
   return slots;
 }
 
+const ALLOWED_WARP_LENGTHS = new Set([4, 9, 16, 25, 36, 64]);
+
 function validateWarpPoints(raw) {
   if (raw === null || raw === undefined) return null;
-  if (!Array.isArray(raw) || raw.length < 4 || raw.length > 100) return undefined;
-  const side = Math.round(Math.sqrt(raw.length));
-  if (side * side !== raw.length || side < 2) return undefined;
+  if (!Array.isArray(raw) || !ALLOWED_WARP_LENGTHS.has(raw.length)) return undefined;
   const clean = [];
   for (const pt of raw) {
     if (!pt || typeof pt !== 'object') return undefined;
