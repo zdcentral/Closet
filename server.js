@@ -185,6 +185,11 @@ const stmts = {
         warp_points = ?, crop_top = ?, crop_bottom = ?, avatar_mask = ?, layer_mask = ?, split_config = ?
     WHERE id = ?
   `),
+  updateItemImageAfterCrop: db.prepare(`
+    UPDATE items
+    SET image_path = ?, thumb_path = ?, height = NULL
+    WHERE id = ?
+  `),
   deleteItem: db.prepare('DELETE FROM items WHERE id = ?'),
   listAllVariants: db.prepare('SELECT * FROM item_variants ORDER BY id ASC'),
   listVariantsByItem: db.prepare('SELECT * FROM item_variants WHERE item_id = ? ORDER BY id ASC'),
@@ -265,6 +270,11 @@ const stmts = {
   updatePhoto: db.prepare(`
     UPDATE outfit_photos
     SET outfit_id = ?, note = ?
+    WHERE id = ?
+  `),
+  updatePhotoFilename: db.prepare(`
+    UPDATE outfit_photos
+    SET filename = ?
     WHERE id = ?
   `),
   deletePhoto: db.prepare('DELETE FROM outfit_photos WHERE id = ?'),
@@ -797,6 +807,37 @@ function validateSplitConfig(raw) {
   };
 }
 
+function parseCropInput(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const x = Number(obj.x);
+  const y = Number(obj.y);
+  const w = Number(obj.w);
+  const h = Number(obj.h);
+  if (
+    !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) ||
+    x < 0 || x >= 1 || y < 0 || y >= 1 || w <= 0 || h <= 0 ||
+    x + w > 1.005 || y + h > 1.005
+  ) {
+    return undefined;
+  }
+  const clampedW = Math.min(w, 1 - x);
+  const clampedH = Math.min(h, 1 - y);
+  if (clampedW <= 0 || clampedH <= 0) return undefined;
+  if (x < 0.0005 && y < 0.0005 && clampedW > 0.9995 && clampedH > 0.9995) {
+    return null;
+  }
+  return { x, y, w: clampedW, h: clampedH };
+}
+
 async function processAndSaveImage(
   buffer,
   prefix,
@@ -807,7 +848,8 @@ async function processAndSaveImage(
     preserveAlpha = true,
     makeThumb = false,
     thumbMaxDim = MAX_THUMB_DIM,
-    thumbQuality = WEBP_THUMB_QUALITY
+    thumbQuality = WEBP_THUMB_QUALITY,
+    crop = null
   } = {}
 ) {
   let metadata;
@@ -829,7 +871,45 @@ async function processAndSaveImage(
   const fullFilename = `${prefix}-${id}.webp`;
   const fullDest = path.join(UPLOADS_DIR, fullFilename);
 
-  const pipeline = sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).rotate();
+  let pipeline;
+  if (crop) {
+    try {
+      // Materialize EXIF rotation first when orientation metadata is present so extract() operates on visual axes
+      let sourceInput = buffer;
+      let orientedW = metadata.width || 0;
+      let orientedH = metadata.height || 0;
+      if (metadata.orientation && metadata.orientation > 1) {
+        const rotated = await sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS })
+          .rotate()
+          .toBuffer({ resolveWithObject: true });
+        sourceInput = rotated.data;
+        orientedW = rotated.info.width;
+        orientedH = rotated.info.height;
+      }
+      if (!orientedW || !orientedH) {
+        const badImg = new Error('Invalid image dimensions for cropping');
+        badImg.status = 400;
+        throw badImg;
+      }
+      const left = Math.max(0, Math.min(orientedW - 1, Math.round(crop.x * orientedW)));
+      const top = Math.max(0, Math.min(orientedH - 1, Math.round(crop.y * orientedH)));
+      const width = Math.max(1, Math.min(orientedW - left, Math.round(crop.w * orientedW)));
+      const height = Math.max(1, Math.min(orientedH - top, Math.round(crop.h * orientedH)));
+      pipeline = sharp(sourceInput, { limitInputPixels: MAX_INPUT_PIXELS })
+        .rotate()
+        .extract({ left, top, width, height });
+    } catch (err) {
+      if (!err.status) {
+        const badCrop = new Error('Failed to crop image');
+        badCrop.status = 400;
+        throw badCrop;
+      }
+      throw err;
+    }
+  } else {
+    pipeline = sharp(buffer, { limitInputPixels: MAX_INPUT_PIXELS }).rotate();
+  }
+
   const fullWebpOptions = preserveAlpha
     ? { quality, alphaQuality, effort: 4 }
     : { quality, effort: 4 };
@@ -1295,6 +1375,10 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
       return res.status(400).json({ error: 'Invalid category' });
     }
     const extraCategories = parseExtraCategories(body.extra_categories, category);
+    const crop = parseCropInput(body.crop);
+    if (crop === undefined) {
+      return res.status(400).json({ error: 'Invalid crop coordinates' });
+    }
     if (color === null || location === null || warmth === null || seasons === null || extraCategories === null) {
       return res.status(400).json({ error: 'Invalid item fields' });
     }
@@ -1307,7 +1391,8 @@ app.post('/api/items', upload.single('image'), async (req, res, next) => {
       preserveAlpha: true,
       makeThumb: true,
       thumbMaxDim: MAX_THUMB_DIM,
-      thumbQuality: WEBP_THUMB_QUALITY
+      thumbQuality: WEBP_THUMB_QUALITY,
+      crop
     });
 
     let info;
@@ -1392,6 +1477,91 @@ app.put('/api/items/:id', (req, res) => {
     ...parseItem(updated, getItemVariantsParsed(updated)),
     photo_count: photoCountRow ? photoCountRow.cnt : 0
   });
+});
+
+app.post('/api/items/:id/crop', async (req, res, next) => {
+  try {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid item ID' });
+
+    const existing = stmts.getItemById.get(id);
+    if (!existing) return res.status(404).json({ error: 'Item not found' });
+
+    const rawCrop = req.body && Object.prototype.hasOwnProperty.call(req.body, 'crop')
+      ? req.body.crop
+      : req.body;
+    if (rawCrop === undefined || rawCrop === null) {
+      return res.status(400).json({ error: 'Crop coordinates are required' });
+    }
+    const crop = parseCropInput(rawCrop);
+    if (crop === undefined) {
+      return res.status(400).json({ error: 'Invalid crop coordinates' });
+    }
+    if (crop === null) {
+      const photoCountRow = stmts.countPhotosForItem.get(id);
+      return res.json({
+        ...parseItem(existing, getItemVariantsParsed(existing)),
+        photo_count: photoCountRow ? photoCountRow.cnt : 0
+      });
+    }
+
+    const base = path.basename(existing.image_path || '');
+    const srcPath = path.resolve(UPLOADS_DIR, base);
+    const uploadsRoot = path.resolve(UPLOADS_DIR) + path.sep;
+    if (!base || !srcPath.startsWith(uploadsRoot)) {
+      return res.status(400).json({ error: 'Invalid item image path' });
+    }
+
+    let srcBuffer;
+    try {
+      srcBuffer = await fsp.readFile(srcPath);
+    } catch (readErr) {
+      if (readErr.code === 'ENOENT') {
+        return res.status(404).json({ error: 'Item image file not found on disk' });
+      }
+      throw readErr;
+    }
+
+    const { imagePath, thumbPath } = await processAndSaveImage(srcBuffer, 'item', {
+      maxDim: MAX_GARMENT_DIM,
+      quality: WEBP_GARMENT_QUALITY,
+      alphaQuality: WEBP_ALPHA_QUALITY,
+      preserveAlpha: true,
+      makeThumb: true,
+      thumbMaxDim: MAX_THUMB_DIM,
+      thumbQuality: WEBP_THUMB_QUALITY,
+      crop
+    });
+
+    try {
+      const result = stmts.updateItemImageAfterCrop.run(imagePath, thumbPath, id);
+      if (result.changes === 0) {
+        await safeUnlinkUpload(imagePath);
+        await safeUnlinkUpload(thumbPath);
+        return res.status(404).json({ error: 'Item not found' });
+      }
+    } catch (dbErr) {
+      await safeUnlinkUpload(imagePath);
+      await safeUnlinkUpload(thumbPath);
+      throw dbErr;
+    }
+
+    if (existing.image_path && existing.image_path !== imagePath) {
+      await safeUnlinkUpload(existing.image_path);
+    }
+    if (existing.thumb_path && existing.thumb_path !== existing.image_path && existing.thumb_path !== thumbPath) {
+      await safeUnlinkUpload(existing.thumb_path);
+    }
+
+    const updated = stmts.getItemById.get(id);
+    const photoCountRow = stmts.countPhotosForItem.get(id);
+    res.json({
+      ...parseItem(updated, getItemVariantsParsed(updated)),
+      photo_count: photoCountRow ? photoCountRow.cnt : 0
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 function validateTransformPatch(existing, category, rawBody) {
@@ -2088,6 +2258,45 @@ app.patch('/api/photos/:id', (req, res) => {
   updatePhotoWithTagsTx(id, nextOutfitId, nextNote, nextItemIds);
   const updated = stmts.getPhotoById.get(id);
   res.json(hydratePhotos([updated])[0]);
+});
+
+app.post('/api/photos/:id/image', upload.single('image'), async (req, res, next) => {
+  try {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid photo ID' });
+    if (!req.file) return res.status(400).json({ error: 'No photo uploaded' });
+
+    const existing = stmts.getPhotoById.get(id);
+    if (!existing) return res.status(404).json({ error: 'Photo not found' });
+
+    const { imagePath } = await processAndSaveImage(req.file.buffer, 'photo', {
+      maxDim: MAX_PHOTO_DIM,
+      quality: WEBP_PHOTO_QUALITY,
+      preserveAlpha: false,
+      makeThumb: false
+    });
+    const newFilename = path.basename(imagePath);
+
+    try {
+      const result = stmts.updatePhotoFilename.run(newFilename, id);
+      if (result.changes === 0) {
+        await safeUnlinkUpload(imagePath);
+        return res.status(404).json({ error: 'Photo not found' });
+      }
+    } catch (dbErr) {
+      await safeUnlinkUpload(imagePath);
+      throw dbErr;
+    }
+
+    if (existing.filename && existing.filename !== newFilename) {
+      await safeUnlinkUpload(`/uploads/${path.basename(existing.filename)}`);
+    }
+
+    const updated = stmts.getPhotoById.get(id);
+    res.json(hydratePhotos([updated])[0]);
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.delete('/api/photos/:id', async (req, res, next) => {

@@ -4115,19 +4115,250 @@
     container.replaceChildren(frag);
   }
 
+  // =====================================================================
+  // Reusable Vanilla-JS Garment Cropper & Item Image Preview
+  // =====================================================================
+  const MIN_CROP_SIZE = 0.1;
+  let cropState = { x: 0, y: 0, w: 1, h: 1 };
+  let cropOnApply = null;
+  let cropActiveDragCleanup = null;
+  let stagedItemImageUrl = null;
+  let stagedItemCrop = null;
+  let itemPreviewLoadSeq = 0;
+
+  function isFullFrameCrop(c) {
+    return !c || (c.x < 0.0005 && c.y < 0.0005 && c.w > 0.9995 && c.h > 0.9995);
+  }
+
+  function normalizeCropRect(raw) {
+    if (!raw || typeof raw !== 'object') return { x: 0, y: 0, w: 1, h: 1 };
+    let x = Number(raw.x);
+    let y = Number(raw.y);
+    let w = Number(raw.w);
+    let h = Number(raw.h);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)) {
+      return { x: 0, y: 0, w: 1, h: 1 };
+    }
+    x = Math.max(0, Math.min(1 - MIN_CROP_SIZE, x));
+    y = Math.max(0, Math.min(1 - MIN_CROP_SIZE, y));
+    w = Math.max(MIN_CROP_SIZE, Math.min(1 - x, w));
+    h = Math.max(MIN_CROP_SIZE, Math.min(1 - y, h));
+    return {
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      w: Number(w.toFixed(4)),
+      h: Number(h.toFixed(4))
+    };
+  }
+
+  function resetCropDrag() {
+    if (!cropActiveDragCleanup) return;
+    const prev = cropActiveDragCleanup;
+    cropActiveDragCleanup = null;
+    prev();
+  }
+
+  function renderCropBox() {
+    const box = $('cropBox');
+    const hole = $('cropMaskHole');
+    const leftPct = `${(cropState.x * 100).toFixed(3)}%`;
+    const topPct = `${(cropState.y * 100).toFixed(3)}%`;
+    const widthPct = `${(cropState.w * 100).toFixed(3)}%`;
+    const heightPct = `${(cropState.h * 100).toFixed(3)}%`;
+    for (const el of [box, hole]) {
+      if (!el) continue;
+      el.style.left = leftPct;
+      el.style.top = topPct;
+      el.style.width = widthPct;
+      el.style.height = heightPct;
+    }
+    const dimsEl = $('cropDimsText');
+    if (dimsEl) {
+      dimsEl.textContent = `${Math.round(cropState.w * 100)}% × ${Math.round(cropState.h * 100)}%`;
+    }
+  }
+
+  function setCropError(msg) {
+    const el = $('cropErrorMsg');
+    if (!el) return;
+    if (!msg) {
+      el.textContent = '';
+      el.classList.add('hidden');
+    } else {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+  }
+
+  function closeCropperModal() {
+    resetCropDrag();
+    cropOnApply = null;
+    setCropError('');
+    $('cropApplyBtn').disabled = false;
+    $('cropModal').classList.add('hidden');
+  }
+
+  function openCropperModal({ src, title = 'Crop Garment', confirmLabel = 'Apply Crop', initialCrop = null, onApply = null } = {}) {
+    if (!src) return;
+    resetCropDrag();
+    setCropError('');
+    cropOnApply = onApply;
+    cropState = normalizeCropRect(initialCrop);
+    $('cropModalTitle').textContent = title;
+    $('cropApplyLabel').textContent = confirmLabel;
+    $('cropApplyBtn').disabled = false;
+    $('cropSourceImg').src = src;
+    renderCropBox();
+    $('cropModal').classList.remove('hidden');
+  }
+
+  function startCropDrag(e, handle) {
+    if (e.isPrimary === false) return;
+    resetCropDrag();
+    e.preventDefault();
+    e.stopPropagation();
+
+    const stage = $('cropStage');
+    const rect = stage ? stage.getBoundingClientRect() : null;
+    if (!rect || rect.width < 10 || rect.height < 10) return;
+
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = { ...cropState };
+
+    const onMove = (ev) => {
+      if (pointerId !== undefined && ev.pointerId !== pointerId) return;
+      const dx = (ev.clientX - startX) / rect.width;
+      const dy = (ev.clientY - startY) / rect.height;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+
+      if (!handle) {
+        // Drag inside crop box to move
+        const nx = Math.max(0, Math.min(1 - orig.w, orig.x + dx));
+        const ny = Math.max(0, Math.min(1 - orig.h, orig.y + dy));
+        cropState = normalizeCropRect({ x: nx, y: ny, w: orig.w, h: orig.h });
+      } else {
+        let left = orig.x;
+        let top = orig.y;
+        let right = orig.x + orig.w;
+        let bottom = orig.y + orig.h;
+
+        if (handle.includes('w')) {
+          left = Math.max(0, Math.min(right - MIN_CROP_SIZE, orig.x + dx));
+        }
+        if (handle.includes('e')) {
+          right = Math.min(1, Math.max(left + MIN_CROP_SIZE, orig.x + orig.w + dx));
+        }
+        if (handle.includes('n')) {
+          top = Math.max(0, Math.min(bottom - MIN_CROP_SIZE, orig.y + dy));
+        }
+        if (handle.includes('s')) {
+          bottom = Math.min(1, Math.max(top + MIN_CROP_SIZE, orig.y + orig.h + dy));
+        }
+        cropState = normalizeCropRect({ x: left, y: top, w: right - left, h: bottom - top });
+      }
+      renderCropBox();
+    };
+
+    let cleaned = false;
+    const cleanup = (ev) => {
+      if (ev && ev.type !== 'blur' && pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== pointerId) return;
+      if (cleaned) return;
+      cleaned = true;
+      try {
+        if (cropActiveDragCleanup === cleanup) cropActiveDragCleanup = null;
+      } finally {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+      }
+    };
+
+    cropActiveDragCleanup = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
+  }
+
+  function revokeStagedItemImageUrl() {
+    if (stagedItemImageUrl) {
+      URL.revokeObjectURL(stagedItemImageUrl);
+      stagedItemImageUrl = null;
+    }
+    stagedItemCrop = null;
+  }
+
+  function renderItemModalPreview(src, crop = null, isEditMode = false) {
+    const row = $('itemImagePreviewRow');
+    const canvas = $('itemPreviewCanvas');
+    const meta = $('itemImagePreviewMeta');
+    const resetBtn = $('resetStagedCropBtn');
+    if (!row || !canvas) return;
+
+    if (!src) {
+      row.classList.add('hidden');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    const activeCrop = crop && !isFullFrameCrop(crop) ? crop : null;
+    if (meta) {
+      meta.textContent = activeCrop
+        ? `Cropped (${Math.round(activeCrop.w * 100)}% × ${Math.round(activeCrop.h * 100)}%)`
+        : (isEditMode ? 'Current cutout' : 'Full image');
+    }
+    if (resetBtn) {
+      resetBtn.classList.toggle('hidden', isEditMode || !activeCrop);
+    }
+    row.classList.remove('hidden');
+
+    const seq = ++itemPreviewLoadSeq;
+    const img = new Image();
+    img.onload = () => {
+      if (seq !== itemPreviewLoadSeq) return;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const nw = img.naturalWidth || 1;
+      const nh = img.naturalHeight || 1;
+      const sx = activeCrop ? activeCrop.x * nw : 0;
+      const sy = activeCrop ? activeCrop.y * nh : 0;
+      const sw = activeCrop ? Math.max(1, activeCrop.w * nw) : nw;
+      const sh = activeCrop ? Math.max(1, activeCrop.h * nh) : nh;
+      const scale = Math.min(canvas.width / sw, canvas.height / sh);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      const dx = (canvas.width - dw) / 2;
+      const dy = (canvas.height - dh) / 2;
+      ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+    };
+    img.src = src;
+  }
+
   function clearLegacyCategoryOptions() {
     const sel = $('itemCategory');
     if (!sel) return;
     sel.querySelectorAll('option[data-legacy-cat="1"]').forEach(o => o.remove());
   }
 
+  function closeItemModal() {
+    revokeStagedItemImageUrl();
+    resetAddStyleForm({ hide: true });
+    $('itemModal').classList.add('hidden');
+  }
+
   function openAddItemModal() {
     clearLegacyCategoryOptions();
+    revokeStagedItemImageUrl();
     $('itemForm').reset();
     $('editItemId').value = '';
     $('itemModalTitle').textContent = 'Add Clothing Item';
     $('imageUploadRow').classList.remove('hidden');
     $('itemImage').required = true;
+    renderItemModalPreview(null, null, false);
     modalExtraCategories = new Set();
     renderExtraCategoryPills();
     resetAddStyleForm({ hide: true });
@@ -4138,11 +4369,13 @@
 
   function openEditModal(item) {
     clearLegacyCategoryOptions();
+    revokeStagedItemImageUrl();
     const freshItem = getItemById(item.id) || item;
     $('editItemId').value = freshItem.id;
     $('itemModalTitle').textContent = 'Edit Clothing Item';
     $('imageUploadRow').classList.add('hidden');
     $('itemImage').required = false;
+    renderItemModalPreview(safeUploadUrl(freshItem.image_path), null, true);
     $('itemName').value = freshItem.name;
     const catSel = $('itemCategory');
     if (catSel && freshItem.category && !Array.from(catSel.options).some(o => o.value === freshItem.category)) {
@@ -4171,11 +4404,11 @@
       ? `Worn in ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`
       : 'No photos tagged yet';
     $('itemModalViewPhotosBtn').onclick = () => {
-      $('itemModal').classList.add('hidden');
+      closeItemModal();
       openItemPhotosGallery(freshItem.id);
     };
     $('itemModalAddPhotoBtn').onclick = () => {
-      $('itemModal').classList.add('hidden');
+      closeItemModal();
       openPhotoModal({ precheckItemIds: [freshItem.id] });
     };
     $('itemModal').classList.remove('hidden');
@@ -4929,9 +5162,112 @@
     renderOutfitSlotSelects(equipped);
   };
 
-  $('closeItemModalBtn').onclick = () => {
-    resetAddStyleForm({ hide: true });
-    $('itemModal').classList.add('hidden');
+  $('closeItemModalBtn').onclick = closeItemModal;
+
+  // Cropper modal controls & pointer bindings
+  $('closeCropModalBtn').onclick = closeCropperModal;
+  $('cropCancelBtn').onclick = closeCropperModal;
+  $('cropModal').addEventListener('click', (e) => {
+    if (e.target === $('cropModal')) closeCropperModal();
+  });
+  $('cropResetBtn').onclick = () => {
+    cropState = { x: 0, y: 0, w: 1, h: 1 };
+    renderCropBox();
+  };
+  $('cropBox').addEventListener('pointerdown', (e) => {
+    const handleEl = e.target.closest('[data-crop-handle]');
+    startCropDrag(e, handleEl ? handleEl.dataset.cropHandle : null);
+  });
+  $('cropApplyBtn').onclick = async () => {
+    const cb = cropOnApply;
+    if (typeof cb !== 'function') {
+      closeCropperModal();
+      return;
+    }
+    const applyBtn = $('cropApplyBtn');
+    applyBtn.disabled = true;
+    setCropError('');
+    try {
+      await cb({ ...cropState });
+      closeCropperModal();
+    } catch (err) {
+      setCropError(err.message || 'Could not apply crop.');
+      applyBtn.disabled = false;
+    }
+  };
+
+  $('itemImage').onchange = (e) => {
+    const file = e.target.files[0];
+    revokeStagedItemImageUrl();
+    if (!file) {
+      renderItemModalPreview(null, null, false);
+      return;
+    }
+    stagedItemImageUrl = URL.createObjectURL(file);
+    renderItemModalPreview(stagedItemImageUrl, null, false);
+  };
+
+  $('resetStagedCropBtn').onclick = () => {
+    stagedItemCrop = null;
+    if (stagedItemImageUrl) {
+      renderItemModalPreview(stagedItemImageUrl, null, false);
+    }
+  };
+
+  $('cropItemImageBtn').onclick = () => {
+    const editId = $('editItemId').value;
+    if (editId) {
+      const numericId = Number(editId);
+      const freshItem = getItemById(numericId);
+      if (!freshItem || !freshItem.image_path) return;
+      openCropperModal({
+        src: safeUploadUrl(freshItem.image_path),
+        title: `Crop ${freshItem.name}`,
+        confirmLabel: 'Apply Crop',
+        initialCrop: null,
+        onApply: async (crop) => {
+          if (dirtyFitItemIds.has(numericId)) {
+            await flushDirtyFitSaves({ onlyItemId: numericId });
+          }
+          const oldImagePath = freshItem.image_path;
+          const oldThumbPath = freshItem.thumb_path;
+          const updated = await apiFetch(`/api/items/${encodeURIComponent(numericId)}/crop`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ crop })
+          });
+          if (oldImagePath && oldImagePath !== updated.image_path) {
+            imageCache.delete(oldImagePath);
+            failedImageUrls.delete(oldImagePath);
+          }
+          if (oldThumbPath && oldThumbPath !== updated.thumb_path) {
+            imageCache.delete(oldThumbPath);
+            failedImageUrls.delete(oldThumbPath);
+          }
+          warpedCache.delete(updated.id);
+          const existing = getItemById(updated.id);
+          if (existing) {
+            Object.assign(existing, updated);
+          } else {
+            state.items = state.items.map(i => i.id === updated.id ? updated : i);
+            rebuildItemIndex();
+          }
+          renderItemModalPreview(safeUploadUrl(updated.image_path), null, true);
+          renderAll();
+        }
+      });
+    } else if (stagedItemImageUrl) {
+      openCropperModal({
+        src: stagedItemImageUrl,
+        title: 'Crop Garment',
+        confirmLabel: 'Use Crop',
+        initialCrop: stagedItemCrop,
+        onApply: (crop) => {
+          stagedItemCrop = isFullFrameCrop(crop) ? null : crop;
+          renderItemModalPreview(stagedItemImageUrl, stagedItemCrop, false);
+        }
+      });
+    }
   };
 
   $('toggleAddStyleFormBtn').onclick = () => {
@@ -5039,6 +5375,9 @@
         fd.append('name', $('itemName').value);
         fd.append('category', primaryCat);
         fd.append('extra_categories', JSON.stringify(extraCategories));
+        if (stagedItemCrop && !isFullFrameCrop(stagedItemCrop)) {
+          fd.append('crop', JSON.stringify(stagedItemCrop));
+        }
         fd.append('color', $('itemColor').value);
         fd.append('location', $('itemLocation').value);
         fd.append('warmth', $('itemWarmth').value);
@@ -5051,7 +5390,7 @@
         setSelectedFitItem(created.id);
       }
 
-      $('itemModal').classList.add('hidden');
+      closeItemModal();
       renderAll();
     } catch (err) {
       alert(err.message);
@@ -5144,6 +5483,9 @@
   let photoModalSelectedIds = new Set();
   let photoModalCatFilter = '';
   let photoModalPreviewObjectUrl = null;
+  let photoModalOriginalUrl = null;
+  let photoModalReplacementFile = null;
+  let photoModalReplaceSeq = 0;
   let photoModalOnSaved = null;
   let itemPhotosCurrentItemId = null;
   let itemPhotosLoadSeq = 0;
@@ -5364,6 +5706,8 @@
 
   function openPhotoModal({ photo = null, outfitId = null, precheckItemIds = [], onSaved = null } = {}) {
     revokePhotoPreviewUrl();
+    photoModalReplaceSeq += 1;
+    photoModalReplacementFile = null;
     $('photoForm').reset();
     setPhotoFormStatus('');
     photoModalOnSaved = onSaved;
@@ -5371,20 +5715,21 @@
     $('photoItemSearch').value = '';
 
     const isEdit = Boolean(photo);
+    photoModalOriginalUrl = isEdit ? safeUploadUrl(photo.url) : null;
     $('editPhotoId').value = isEdit ? String(photo.id) : '';
-    $('photoModalTitle').textContent = isEdit ? 'Edit Photo Tags' : 'Add Outfit Photo';
+    $('photoModalTitle').textContent = isEdit ? 'Edit Outfit Photo' : 'Add Outfit Photo';
     $('savePhotoBtn').innerHTML = `<span class="ui-icon" aria-hidden="true">\u2713</span><span>${isEdit ? 'Save Changes' : 'Save Photo'}</span>`;
-    $('photoFileRow').classList.toggle('hidden', isEdit);
-    $('photoFileLabel').textContent = 'Choose Photo (Camera Roll / File)';
+    $('photoFileRow').classList.remove('hidden');
+    $('photoFileLabel').textContent = isEdit ? 'Replace Photo' : 'Choose Photo (Camera Roll / File)';
+    $('photoRevertReplaceBtn').classList.add('hidden');
 
     $('photoPreviewImg').src = '';
     $('photoPreviewImg').classList.add('hidden');
     $('photoPreviewPlaceholder').classList.remove('hidden');
 
     if (isEdit) {
-      const safeUrl = safeUploadUrl(photo.url);
-      if (safeUrl) {
-        $('photoPreviewImg').src = safeUrl;
+      if (photoModalOriginalUrl) {
+        $('photoPreviewImg').src = photoModalOriginalUrl;
         $('photoPreviewImg').classList.remove('hidden');
         $('photoPreviewPlaceholder').classList.add('hidden');
       }
@@ -5406,7 +5751,11 @@
   }
 
   function closePhotoModal() {
+    photoModalReplaceSeq += 1;
+    photoModalReplacementFile = null;
+    photoModalOriginalUrl = null;
     revokePhotoPreviewUrl();
+    $('photoRevertReplaceBtn').classList.add('hidden');
     $('photoModal').classList.add('hidden');
   }
 
@@ -5572,16 +5921,67 @@
     if (e.target === $('photoModal')) closePhotoModal();
   });
 
-  $('photoFileInput').onchange = (e) => {
-    const file = e.target.files[0];
+  function revertPhotoReplacement() {
+    photoModalReplaceSeq += 1;
+    photoModalReplacementFile = null;
+    $('photoFileInput').value = '';
     revokePhotoPreviewUrl();
-    if (!file) {
+    $('photoRevertReplaceBtn').classList.add('hidden');
+    $('photoFileLabel').textContent = 'Replace Photo';
+    setPhotoFormStatus('');
+    if (photoModalOriginalUrl) {
+      $('photoPreviewImg').src = photoModalOriginalUrl;
+      $('photoPreviewImg').classList.remove('hidden');
+      $('photoPreviewPlaceholder').classList.add('hidden');
+    } else {
       $('photoPreviewImg').src = '';
       $('photoPreviewImg').classList.add('hidden');
       $('photoPreviewPlaceholder').classList.remove('hidden');
-      $('photoFileLabel').textContent = 'Choose Photo (Camera Roll / File)';
+    }
+  }
+
+  $('photoRevertReplaceBtn').onclick = revertPhotoReplacement;
+
+  $('photoFileInput').onchange = async (e) => {
+    const file = e.target.files[0];
+    const isEdit = Boolean($('editPhotoId').value);
+    if (!file) {
+      if (isEdit) {
+        revertPhotoReplacement();
+      } else {
+        revokePhotoPreviewUrl();
+        $('photoPreviewImg').src = '';
+        $('photoPreviewImg').classList.add('hidden');
+        $('photoPreviewPlaceholder').classList.remove('hidden');
+        $('photoFileLabel').textContent = 'Choose Photo (Camera Roll / File)';
+      }
       return;
     }
+
+    if (isEdit) {
+      const seq = ++photoModalReplaceSeq;
+      setPhotoFormStatus('Preparing replacement photo...');
+      try {
+        const resized = await resizePhotoForUpload(file, 1400, 0.82);
+        if (seq !== photoModalReplaceSeq) return;
+        photoModalReplacementFile = resized;
+        revokePhotoPreviewUrl();
+        photoModalPreviewObjectUrl = URL.createObjectURL(resized);
+        $('photoPreviewImg').src = photoModalPreviewObjectUrl;
+        $('photoPreviewImg').classList.remove('hidden');
+        $('photoPreviewPlaceholder').classList.add('hidden');
+        $('photoFileLabel').textContent = file.name || 'New photo selected';
+        $('photoRevertReplaceBtn').classList.remove('hidden');
+        setPhotoFormStatus('');
+      } catch (err) {
+        if (seq !== photoModalReplaceSeq) return;
+        setPhotoFormStatus(err.message || 'Could not process selected photo.');
+        $('photoFileInput').value = '';
+      }
+      return;
+    }
+
+    revokePhotoPreviewUrl();
     photoModalPreviewObjectUrl = URL.createObjectURL(file);
     $('photoPreviewImg').src = photoModalPreviewObjectUrl;
     $('photoPreviewImg').classList.remove('hidden');
@@ -5618,6 +6018,19 @@
     try {
       let saved;
       if (editId) {
+        if (photoModalReplacementFile) {
+          const oldUrl = photoModalOriginalUrl;
+          const fd = new FormData();
+          fd.append('image', photoModalReplacementFile, photoModalReplacementFile.name || 'outfit-photo.jpg');
+          await apiFetch(`/api/photos/${encodeURIComponent(editId)}/image`, {
+            method: 'POST',
+            body: fd
+          });
+          if (oldUrl) {
+            imageCache.delete(oldUrl);
+            failedImageUrls.delete(oldUrl);
+          }
+        }
         saved = await apiFetch(`/api/photos/${encodeURIComponent(editId)}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
