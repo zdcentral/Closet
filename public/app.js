@@ -126,11 +126,20 @@
 
   const CLOTHING_SLOTS = [
     { id: 'outerwear', label: 'Outerwear', cycleLabel: 'Jacket',     categories: ['outerwear'] },
-    { id: 'overshirt', label: 'Overshirt', cycleLabel: 'Overshirt',  categories: ['top', 'outerwear'] },
+    { id: 'overshirt', label: 'Overshirt', cycleLabel: 'Overshirt',  categories: ['overshirt'] },
     { id: 'top',       label: 'Top',       cycleLabel: 'Undershirt', categories: ['top'] },
     { id: 'bottom',    label: 'Bottom',    cycleLabel: 'Bottom',     categories: ['bottom'] },
     { id: 'shoes',     label: 'Shoes',     cycleLabel: 'Shoes',      categories: ['shoes'] }
   ];
+
+  const EXTRA_CATEGORY_OPTIONS = [
+    { id: 'top',       label: 'Undershirt' },
+    { id: 'overshirt', label: 'Overshirt' },
+    { id: 'outerwear', label: 'Jacket' },
+    { id: 'bottom',    label: 'Bottom' },
+    { id: 'dress',     label: 'Dress' }
+  ];
+  const CLOTHING_CATEGORY_SET = new Set(EXTRA_CATEGORY_OPTIONS.map(o => o.id));
 
   const SLOT_ORDER_WEIGHT = { shoes: 0, bottom: 1, top: 2, overshirt: 3, outerwear: 4 };
 
@@ -178,6 +187,7 @@
   const activeVariants = new Map(); // itemId -> variantId (absent/null = Default)
   let modalOutfitSlots = emptyEquipped();
   let modalOutfitVariantMap = {};
+  let modalExtraCategories = new Set();
   let activeTab = 'outfits';     // 'outfits' | 'style' | 'closet'
   let activeOutfitTagFilter = '';
   let activeEquippedOutfitId = null;
@@ -492,14 +502,34 @@
     return getEquippedSlotForItem(id) !== null;
   }
 
+  function getItemCategories(item) {
+    if (!item || !item.category) return [];
+    const cats = [item.category];
+    if (Array.isArray(item.extra_categories)) {
+      for (const c of item.extra_categories) {
+        if (c && !cats.includes(c)) cats.push(c);
+      }
+    }
+    return cats;
+  }
+
   function canItemMaskUnder(item) {
     if (!item) return false;
     const slot = getEquippedSlotForItem(item.id);
     if (slot) return slot === 'outerwear' || slot === 'overshirt';
-    return item.category === 'outerwear';
+    return item.category === 'outerwear' || item.category === 'overshirt';
   }
 
-  const DIRECT_EQUIP_SLOTS = new Set(['outerwear', 'top', 'bottom', 'shoes']);
+  const DIRECT_EQUIP_SLOTS = new Set(['outerwear', 'overshirt', 'top', 'bottom', 'shoes']);
+
+  function clearItemFromOtherClothingSlots(targetSlotId, itemId) {
+    if (!itemId) return;
+    for (const slot of CLOTHING_SLOTS) {
+      if (slot.id !== targetSlotId && equipped[slot.id] === itemId) {
+        equipped[slot.id] = null;
+      }
+    }
+  }
 
   function equipItemForTryOn(item) {
     if (!item) return;
@@ -514,9 +544,14 @@
       }
       return;
     }
-    if (!DIRECT_EQUIP_SLOTS.has(item.category)) return;
-    equipped[item.category] = item.id;
-    if (equipped.overshirt === item.id) equipped.overshirt = null;
+    let targetSlot = DIRECT_EQUIP_SLOTS.has(item.category) ? item.category : null;
+    if (!targetSlot) {
+      const cats = getItemCategories(item);
+      targetSlot = cats.find(c => DIRECT_EQUIP_SLOTS.has(c)) || (item.category === 'dress' ? 'top' : null);
+    }
+    if (!targetSlot) return;
+    clearItemFromOtherClothingSlots(targetSlot, item.id);
+    equipped[targetSlot] = item.id;
   }
 
   function removeItemFromEquipped(id) {
@@ -532,8 +567,7 @@
   function isItemCompatibleWithSlot(item, slotId) {
     if (!item) return false;
     if (slotId === 'accessory') return item.category === 'accessory';
-    const def = CLOTHING_SLOTS.find(s => s.id === slotId);
-    return Boolean(def && def.categories.includes(item.category));
+    return getItemCategories(item).includes(slotId);
   }
 
   function reconcileEquippedCategory(item) {
@@ -552,12 +586,15 @@
   }
 
   function pruneEquippedMissingItems() {
+    const seenClothing = new Set();
     for (const slot of CLOTHING_SLOTS) {
       const id = equipped[slot.id];
       if (!id) continue;
       const item = getItemById(id);
-      if (!item || !slot.categories.includes(item.category)) {
+      if (!item || !isItemCompatibleWithSlot(item, slot.id) || seenClothing.has(id)) {
         equipped[slot.id] = null;
+      } else {
+        seenClothing.add(id);
       }
     }
     const validAcc = [];
@@ -576,7 +613,12 @@
 
   function normalizeSlotsObject(rawSlots, fallbackItemIds = []) {
     if (rawSlots && typeof rawSlots === 'object') {
-      const validId = (id) => (id && getItemById(id) ? id : null);
+      const seenClothing = new Set();
+      const validId = (id) => {
+        if (!id || seenClothing.has(id) || !getItemById(id)) return null;
+        seenClothing.add(id);
+        return id;
+      };
       const rawAcc = Array.isArray(rawSlots.accessory_ids)
         ? rawSlots.accessory_ids
         : (rawSlots.accessory_id ? [rawSlots.accessory_id] : []);
@@ -584,12 +626,17 @@
       for (const id of rawAcc) {
         if (id && getItemById(id) && !acc.includes(id)) acc.push(id);
       }
+      const top = validId(rawSlots.top);
+      const outerwear = validId(rawSlots.outerwear);
+      const overshirt = validId(rawSlots.overshirt);
+      const bottom = validId(rawSlots.bottom);
+      const shoes = validId(rawSlots.shoes);
       return {
-        outerwear: validId(rawSlots.outerwear),
-        overshirt: validId(rawSlots.overshirt),
-        top: validId(rawSlots.top),
-        bottom: validId(rawSlots.bottom),
-        shoes: validId(rawSlots.shoes),
+        outerwear,
+        overshirt,
+        top,
+        bottom,
+        shoes,
         accessories: acc.length ? acc : [null]
       };
     }
@@ -601,7 +648,12 @@
       if (!item) continue;
       if (item.category === 'shoes' && !res.shoes) res.shoes = id;
       else if (item.category === 'bottom' && !res.bottom) res.bottom = id;
-      else if (item.category === 'top') {
+      else if (item.category === 'overshirt') {
+        if (!res.overshirt) res.overshirt = id;
+        else if (!res.top && res.overshirt !== id) res.top = id;
+      } else if (item.category === 'dress') {
+        if (!res.top) res.top = id;
+      } else if (item.category === 'top') {
         if (!res.top) res.top = id;
         else if (!res.overshirt && res.top !== id) res.overshirt = id;
       } else if (item.category === 'outerwear') {
@@ -623,15 +675,21 @@
     for (const id of slotObj.accessories || []) {
       if (id && !accessories.includes(id)) accessories.push(id);
     }
-    const top = slotObj.top || null;
-    const outerwear = (slotObj.outerwear && slotObj.outerwear !== top) ? slotObj.outerwear : null;
-    const overshirt = (slotObj.overshirt && slotObj.overshirt !== top && slotObj.overshirt !== outerwear)
-      ? slotObj.overshirt
-      : null;
+    const seenClothing = new Set();
+    const claim = (id) => {
+      if (!id || seenClothing.has(id)) return null;
+      seenClothing.add(id);
+      return id;
+    };
+    const top = claim(slotObj.top);
+    const outerwear = claim(slotObj.outerwear);
+    const overshirt = claim(slotObj.overshirt);
+    const bottom = claim(slotObj.bottom);
+    const shoes = claim(slotObj.shoes);
 
     const slots = {
-      shoes: slotObj.shoes || null,
-      bottom: slotObj.bottom || null,
+      shoes,
+      bottom,
       top,
       overshirt,
       outerwear,
@@ -1715,23 +1773,13 @@
     $('styleFilterActiveDot').classList.toggle('hidden', !hasAny);
 
     return state.items.filter(item => {
-      if (!categories.includes(item.category)) return false;
+      const itemCats = getItemCategories(item);
+      if (!categories.some(c => itemCats.includes(c))) return false;
       if (excludeIds && excludeIds.has(item.id)) return false;
       if (season && !item.seasons.includes(season)) return false;
       if (warmth && String(item.warmth) !== warmth) return false;
       return true;
     });
-  }
-
-  function getSlotExcludeIds(slotId) {
-    const exclude = new Set();
-    if (slotId === 'overshirt') {
-      if (equipped.top) exclude.add(equipped.top);
-      if (equipped.outerwear) exclude.add(equipped.outerwear);
-    } else if (slotId === 'top' || slotId === 'outerwear') {
-      if (equipped.overshirt) exclude.add(equipped.overshirt);
-    }
-    return exclude;
   }
 
   function getAccessoryExcludeIds(slotIdx) {
@@ -1747,16 +1795,15 @@
   function cycleSlot(slotId, dir) {
     const slotDef = CLOTHING_SLOTS.find(s => s.id === slotId);
     if (!slotDef) return;
-    const pool = getFilteredItemsByCategories(slotDef.categories, getSlotExcludeIds(slotId));
+    const pool = getFilteredItemsByCategories([slotDef.id]);
     if (!pool.length) return;
     const currentId = equipped[slotId];
     const idx = pool.findIndex(i => i.id === currentId);
-    if (idx === -1) {
-      equipped[slotId] = dir > 0 ? pool[0].id : pool[pool.length - 1].id;
-    } else {
-      const nextIdx = (idx + dir + pool.length) % pool.length;
-      equipped[slotId] = pool[nextIdx].id;
-    }
+    const nextItemId = idx === -1
+      ? (dir > 0 ? pool[0].id : pool[pool.length - 1].id)
+      : pool[(idx + dir + pool.length) % pool.length].id;
+    clearItemFromOtherClothingSlots(slotId, nextItemId);
+    equipped[slotId] = nextItemId;
     activeEquippedOutfitId = null;
     syncActiveOutfitHighlight();
     if (fitMode) setSelectedFitItem(equipped[slotId]);
@@ -1870,7 +1917,7 @@
     // 1. Core clothing slots (including Overshirt mid-layer between Jacket and Undershirt)
     CLOTHING_SLOTS.forEach(slot => {
       const displayLabel = slot.cycleLabel || slot.label;
-      const pool = getFilteredItemsByCategories(slot.categories, getSlotExcludeIds(slot.id));
+      const pool = getFilteredItemsByCategories([slot.id]);
       const currentItem = getItemById(equipped[slot.id]);
       const hasVariants = Boolean(currentItem && getItemVariants(currentItem).length > 0);
       const effItem = currentItem ? getEffectiveItem(currentItem) : null;
@@ -2210,14 +2257,33 @@
     ctx.drawImage(cached.canvas, 0, 0);
   }
 
-  const DEFAULT_CATEGORY_Z = { shoes: 10, bottom: 20, top: 30, outerwear: 40, accessory: 50 };
+  const DEFAULT_CATEGORY_Z = {
+    shoes: 10,
+    bottom: 20,
+    dress: 25,
+    top: 30,
+    overshirt: 35,
+    outerwear: 40,
+    accessory: 50
+  };
 
-  function resolveItemZ(item, fallbackZ) {
+  function resolveItemZ(item, fallbackZ = null, equippedSlot = null) {
+    const primaryDefaultZ = DEFAULT_CATEGORY_Z[item?.category] ?? 20;
+    const slotDefaultZ = (equippedSlot && DEFAULT_CATEGORY_Z[equippedSlot] !== undefined)
+      ? DEFAULT_CATEGORY_Z[equippedSlot]
+      : null;
     const raw = item && item.z_index;
-    if (raw !== null && raw !== undefined && Number.isFinite(Number(raw)) && Number(raw) > 0) {
-      return Number(raw);
+    const hasValidRaw = raw !== null && raw !== undefined && Number.isFinite(Number(raw)) && Number(raw) > 0;
+    const rawNum = hasValidRaw ? Number(raw) : null;
+
+    // When worn in a secondary slot with default/uncustomized Z-index, adopt the equipped slot's default Z
+    if (equippedSlot && equippedSlot !== item?.category && slotDefaultZ !== null) {
+      if (rawNum === null || rawNum === primaryDefaultZ) {
+        return slotDefaultZ;
+      }
     }
-    return fallbackZ ?? DEFAULT_CATEGORY_Z[item?.category] ?? 20;
+    if (rawNum !== null) return rawNum;
+    return fallbackZ ?? slotDefaultZ ?? primaryDefaultZ;
   }
 
   function getEquippedItemsSorted() {
@@ -2234,7 +2300,7 @@
       entries.push({
         slot,
         item,
-        effZ: resolveItemZ(item),
+        effZ: resolveItemZ(item, null, slot),
         weight: SLOT_ORDER_WEIGHT[slot] ?? 0
       });
     };
@@ -3515,15 +3581,7 @@
     // 1. Clothing slot selects (including Overshirt mid-layer)
     CLOTHING_SLOTS.forEach(slot => {
       const selectedId = modalOutfitSlots[slot.id] || '';
-      const excluded = new Set();
-      if (slot.id === 'overshirt') {
-        if (modalOutfitSlots.top) excluded.add(modalOutfitSlots.top);
-        if (modalOutfitSlots.outerwear) excluded.add(modalOutfitSlots.outerwear);
-      } else if (slot.id === 'top' || slot.id === 'outerwear') {
-        if (modalOutfitSlots.overshirt) excluded.add(modalOutfitSlots.overshirt);
-      }
-
-      const pool = state.items.filter(i => slot.categories.includes(i.category) && (!excluded.has(i.id) || i.id === selectedId));
+      const pool = state.items.filter(i => getItemCategories(i).includes(slot.id) || i.id === selectedId);
       const row = document.createElement('div');
       row.className = 'flex items-center gap-2';
       row.innerHTML = `
@@ -3534,7 +3592,15 @@
         </select>
       `;
       row.querySelector('select').onchange = (e) => {
-        modalOutfitSlots[slot.id] = Number(e.target.value) || null;
+        const picked = Number(e.target.value) || null;
+        if (picked) {
+          for (const other of CLOTHING_SLOTS) {
+            if (other.id !== slot.id && modalOutfitSlots[other.id] === picked) {
+              modalOutfitSlots[other.id] = null;
+            }
+          }
+        }
+        modalOutfitSlots[slot.id] = picked;
         renderOutfitSlotSelects();
       };
       frag.appendChild(row);
@@ -3763,7 +3829,7 @@
 
     const filtered = state.items.filter(item => {
       if (q && !item.name.toLowerCase().includes(q)) return false;
-      if (cat && item.category !== cat) return false;
+      if (cat && !getItemCategories(item).includes(cat)) return false;
       if (season && !item.seasons.includes(season)) return false;
       if (warmth && String(item.warmth) !== warmth) return false;
       if (color && !item.color.toLowerCase().includes(color)) return false;
@@ -3995,12 +4061,75 @@
     }
   }
 
+  function renderExtraCategoryPills() {
+    const row = $('extraCategoriesRow');
+    const container = $('extraCategoriesPills');
+    if (!row || !container) return;
+
+    const primary = $('itemCategory').value;
+    if (!CLOTHING_CATEGORY_SET.has(primary)) {
+      modalExtraCategories.clear();
+      row.classList.add('hidden');
+      container.replaceChildren();
+      return;
+    }
+
+    modalExtraCategories.delete(primary);
+    row.classList.remove('hidden');
+
+    const frag = document.createDocumentFragment();
+    EXTRA_CATEGORY_OPTIONS.forEach(opt => {
+      if (opt.id === primary) return;
+      const checked = modalExtraCategories.has(opt.id);
+      const pill = document.createElement('label');
+      pill.className = `extra-cat-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border cursor-pointer transition select-none ${
+        checked
+          ? 'bg-berrySoft/70 border-berry text-espresso font-medium'
+          : 'bg-cream border-sand text-espresso hover:border-berryEdge'
+      }`;
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.name = 'extra_category';
+      cb.value = opt.id;
+      cb.checked = checked;
+      cb.className = 'accent-berry';
+      cb.onchange = () => {
+        if (cb.checked) {
+          modalExtraCategories.add(opt.id);
+        } else {
+          modalExtraCategories.delete(opt.id);
+        }
+        pill.className = `extra-cat-pill inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border cursor-pointer transition select-none ${
+          cb.checked
+            ? 'bg-berrySoft/70 border-berry text-espresso font-medium'
+            : 'bg-cream border-sand text-espresso hover:border-berryEdge'
+        }`;
+      };
+      const text = document.createElement('span');
+      text.textContent = opt.label;
+      pill.appendChild(cb);
+      pill.appendChild(text);
+      frag.appendChild(pill);
+    });
+
+    container.replaceChildren(frag);
+  }
+
+  function clearLegacyCategoryOptions() {
+    const sel = $('itemCategory');
+    if (!sel) return;
+    sel.querySelectorAll('option[data-legacy-cat="1"]').forEach(o => o.remove());
+  }
+
   function openAddItemModal() {
+    clearLegacyCategoryOptions();
     $('itemForm').reset();
     $('editItemId').value = '';
     $('itemModalTitle').textContent = 'Add Clothing Item';
     $('imageUploadRow').classList.remove('hidden');
     $('itemImage').required = true;
+    modalExtraCategories = new Set();
+    renderExtraCategoryPills();
     resetAddStyleForm({ hide: true });
     $('itemModalStylesSection').classList.add('hidden');
     $('itemModalPhotosRow').classList.add('hidden');
@@ -4008,12 +4137,21 @@
   }
 
   function openEditModal(item) {
+    clearLegacyCategoryOptions();
     const freshItem = getItemById(item.id) || item;
     $('editItemId').value = freshItem.id;
     $('itemModalTitle').textContent = 'Edit Clothing Item';
     $('imageUploadRow').classList.add('hidden');
     $('itemImage').required = false;
     $('itemName').value = freshItem.name;
+    const catSel = $('itemCategory');
+    if (catSel && freshItem.category && !Array.from(catSel.options).some(o => o.value === freshItem.category)) {
+      const legacyOpt = document.createElement('option');
+      legacyOpt.value = freshItem.category;
+      legacyOpt.dataset.legacyCat = '1';
+      legacyOpt.textContent = freshItem.category.charAt(0).toUpperCase() + freshItem.category.slice(1);
+      catSel.appendChild(legacyOpt);
+    }
     $('itemCategory').value = freshItem.category;
     $('itemColor').value = freshItem.color;
     $('itemLocation').value = freshItem.location;
@@ -4021,6 +4159,8 @@
     document.querySelectorAll('input[name="season"]').forEach(cb => {
       cb.checked = freshItem.seasons.includes(cb.value);
     });
+    modalExtraCategories = new Set(Array.isArray(freshItem.extra_categories) ? freshItem.extra_categories : []);
+    renderExtraCategoryPills();
     resetAddStyleForm({ hide: true });
     $('itemModalStylesSection').classList.remove('hidden');
     renderItemModalStyles(freshItem);
@@ -4860,10 +5000,16 @@
     }
   });
 
+  $('itemCategory').addEventListener('change', renderExtraCategoryPills);
+
   $('itemForm').onsubmit = async (e) => {
     e.preventDefault();
     const editId = $('editItemId').value;
+    const primaryCat = $('itemCategory').value;
     const seasons = [...document.querySelectorAll('input[name="season"]:checked')].map(cb => cb.value);
+    const extraCategories = CLOTHING_CATEGORY_SET.has(primaryCat)
+      ? Array.from(modalExtraCategories).filter(c => CLOTHING_CATEGORY_SET.has(c) && c !== primaryCat)
+      : [];
 
     try {
       if (editId) {
@@ -4876,7 +5022,8 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             name: $('itemName').value,
-            category: $('itemCategory').value,
+            category: primaryCat,
+            extra_categories: extraCategories,
             color: $('itemColor').value,
             location: $('itemLocation').value,
             warmth: $('itemWarmth').value,
@@ -4890,7 +5037,8 @@
         const fd = new FormData();
         fd.append('image', $('itemImage').files[0]);
         fd.append('name', $('itemName').value);
-        fd.append('category', $('itemCategory').value);
+        fd.append('category', primaryCat);
+        fd.append('extra_categories', JSON.stringify(extraCategories));
         fd.append('color', $('itemColor').value);
         fd.append('location', $('itemLocation').value);
         fd.append('warmth', $('itemWarmth').value);
